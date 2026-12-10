@@ -1,10 +1,10 @@
 'use strict';
 
-// The conflict-resolution prompt, verbatim. A single-file JSON-in/JSON-out contract: the model
+// The conflict-resolution prompt (BASE_PROMPT), verbatim, plus the few additions listed in INSERTIONS. A single-file JSON-in/JSON-out contract: the model
 // cannot run commands, it receives everything in the INPUT block and answers with one JSON object.
 // Do not reword it: its rules were validated against real conflicting releases. {{placeholders}}
 // are filled per conflicted file by renderConflictPrompt().
-const CONFLICT_PROMPT = `You are a senior release engineer resolving ONE git cherry-pick conflict for ONE file. You cannot run commands: you receive everything you need in the INPUT block and you answer with a single JSON object (see OUTPUT). Nothing else.
+const BASE_PROMPT = `You are a senior release engineer resolving ONE git cherry-pick conflict for ONE file. You cannot run commands: you receive everything you need in the INPUT block and you answer with a single JSON object (see OUTPUT). Nothing else.
 
 ## Situation
 A task branch ({{taskId}}) is being released onto the release base branch ({{baseBranch}}, e.g. "staging") by cherry-picking its commits one by one. The base branch has evolved independently from the branch the commits were written on, so the same file differs on both sides. Your job is to produce the file as it must look AFTER this commit lands on the base branch.
@@ -102,17 +102,56 @@ PROJECT_CONVENTIONS (from AGENTS.md / CLAUDE.md when present, else empty):
 {{conventions}}
 `;
 
+// What was added to the validated prompt after it was validated, as exact insertions: each `after`
+// line is found in BASE_PROMPT and `add` goes right after it (a block before `before`). Everything
+// else is untouched, so BASE_PROMPT stays comparable with the validated bundles.
+const INSERTIONS = [
+  {
+    after: '- If OURS already contains the intent of a hunk (same behaviour, maybe different shape), keep OURS and do not duplicate it.',
+    add: '\n- A commit listed in TASK_CLOSURE belongs to the task even if its message has no task id. Never treat OURS as incomplete just because the task id is missing from a commit; do not copy THEIRS code that is not in the delta or not required by a closure commit.'
+  },
+  {
+    after: '- "needs_dependency": see Missing prerequisites.',
+    add: ' Name in "needs_commits" what exists in THEIRS\' history but not in OURS, so the tool can look for the commits that introduce it.'
+  },
+  {
+    after: '  "missing_symbols": [ "<fqcn or path>" ],',
+    add: '\n  "needs_commits": [ "<symbol or path the delta requires that exists in THEIRS\' history but not in OURS>" ],'
+  },
+  {
+    before: 'PROJECT_CONVENTIONS (from AGENTS.md / CLAUDE.md when present, else empty):',
+    add: 'TASK_CLOSURE (commits selected for this task: hash, subject, reason; they belong to the task even without its id):\n{{taskClosure}}\n\nCOMMITS_ALREADY_ON_BASE (same change already on the release base under another SHA; never re-apply):\n{{commitsAlreadyOnBase}}\n\n'
+  }
+];
+
+function applyInsertions(base) {
+  let text = base;
+  for (const insertion of INSERTIONS) {
+    const anchor = insertion.after || insertion.before;
+    if (text.split(anchor).length !== 2) {
+      throw new Error(`conflict prompt: the anchor "${anchor.slice(0, 50)}" must appear exactly once`);
+    }
+    text = insertion.after
+      ? text.replace(anchor, () => anchor + insertion.add)
+      : text.replace(anchor, () => insertion.add + anchor);
+  }
+  return text;
+}
+
+const CONFLICT_PROMPT = applyInsertions(BASE_PROMPT);
+
 // Placeholders filled per conflicted file (see the INPUT block of the template)
 const PLACEHOLDERS = [
   'taskId', 'baseBranch', 'commitHash', 'commitSubject', 'filePath', 'conflictType', 'commitMessage',
   'commitDelta', 'oursContent', 'conflictedContent', 'theirsContent', 'missingSymbols', 'anchorCheck',
-  'knownSymbols', 'followingCommits', 'conventions'
+  'knownSymbols', 'followingCommits', 'taskClosure', 'commitsAlreadyOnBase', 'conventions'
 ];
 
 // Fills the template. File contents are inserted as they are (a replacer function, so `$&` and
 // friends inside a source file are never interpreted); a missing value becomes an empty string.
-function renderConflictPrompt(values) {
-  return CONFLICT_PROMPT.replace(/\{\{(\w+)\}\}/g, (match, key) => (PLACEHOLDERS.includes(key) && values[key] !== undefined && values[key] !== null ? String(values[key]) : ''));
+// `template` can be BASE_PROMPT to render the originally validated prompt.
+function renderConflictPrompt(values, template = CONFLICT_PROMPT) {
+  return template.replace(/\{\{(\w+)\}\}/g, (match, key) => (PLACEHOLDERS.includes(key) && values[key] !== undefined && values[key] !== null ? String(values[key]) : ''));
 }
 
-module.exports = { CONFLICT_PROMPT, PLACEHOLDERS, renderConflictPrompt };
+module.exports = { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, renderConflictPrompt };

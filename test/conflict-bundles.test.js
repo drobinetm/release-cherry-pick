@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { CONFLICT_PROMPT, renderConflictPrompt } = require('../src/ai/conflict-prompt');
+const { BASE_PROMPT, renderConflictPrompt } = require('../src/ai/conflict-prompt');
 const { parseModelResponse, evaluateModelResult } = require('../src/ai/conflict-result');
 const answers = require('./helpers/model-answers');
 
@@ -17,6 +17,10 @@ const dir = process.env.RCP_CONFLICT_BUNDLES_DIR;
 const available = dir && ['bundleA2.txt', 'bundleB.txt', 'bundleC.txt'].every(name => fs.existsSync(path.join(dir, name)));
 const skip = available ? false : 'set RCP_CONFLICT_BUNDLES_DIR to the folder with the validated bundles';
 
+// They are rendered with BASE_PROMPT, the validated text: the prompt used today only adds the
+// TASK_CLOSURE / COMMITS_ALREADY_ON_BASE blocks, one rule and the needs_commits field to it
+// (see INSERTIONS), and test/conflict-resolution.test.js proves nothing else changed.
+//
 // B and C were produced before the rule "a deletion in the delta removes only what BASE had" was
 // added to the prompt, so their instructions differ from the current template: for them only the
 // INPUT block (what the tool fills in) is compared; A2 matches the whole template.
@@ -26,7 +30,7 @@ const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\$
 // Recovers the placeholder values from a filled prompt by matching its INPUT block against the template's
 function extractValues(bundle) {
   const names = [];
-  const pattern = inputOf(CONFLICT_PROMPT)
+  const pattern = inputOf(BASE_PROMPT)
     .split(/(\{\{\w+\}\})/)
     .map(part => {
       const placeholder = part.match(/^\{\{(\w+)\}\}$/);
@@ -47,14 +51,14 @@ const bundle = (name) => fs.readFileSync(path.join(dir, name), 'utf8');
 test("every bundle's INPUT block is what the template renders from its values", { skip }, () => {
   for (const name of ['bundleA2.txt', 'bundleB.txt', 'bundleC.txt']) {
     const text = bundle(name);
-    assert.equal(inputOf(renderConflictPrompt(extractValues(text))), inputOf(text), name);
+    assert.equal(inputOf(renderConflictPrompt(extractValues(text), BASE_PROMPT)), inputOf(text), name);
   }
 });
 
 test('bundle A2, validated with the current prompt, is reproduced byte for byte', { skip }, () => {
   const text = bundle('bundleA2.txt');
   const values = { ...extractValues(text), taskId: 'PB-T1481', baseBranch: 'release/PB-T1480 (staging + PB-T1480)' };
-  assert.equal(renderConflictPrompt(values), text);
+  assert.equal(renderConflictPrompt(values, BASE_PROMPT), text);
 });
 
 test('bundle A (OURS has behaviour the delta would erase) -> needs_human', { skip }, () => {

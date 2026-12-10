@@ -9,7 +9,7 @@ const { createFixture } = require('./helpers/git-fixture');
 const answers = require('./helpers/model-answers');
 const { resolveCommitConflicts, splitCommand } = require('../src/workflow/conflict-resolution');
 const { parseModelResponse, evaluateModelResult, isLockOrGeneratedFile, isSecretFile, isDocumentationFile } = require('../src/ai/conflict-result');
-const { CONFLICT_PROMPT, PLACEHOLDERS, renderConflictPrompt } = require('../src/ai/conflict-prompt');
+const { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, renderConflictPrompt } = require('../src/ai/conflict-prompt');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const { generateWithOpenAICompatible, completeText, AiTruncatedError } = require('../src/ai/client');
@@ -44,20 +44,34 @@ function setup(files = { 'routes.php': { base: BASE, ours: OURS, theirs: THEIRS 
 
 const read = (fx, file) => fs.readFileSync(path.join(fx.work, file), 'utf8');
 
-test('the prompt is the validated one: every placeholder is declared and filled', () => {
+test('the prompt is the validated one plus the listed insertions: every placeholder is declared and filled', () => {
   const found = [...new Set([...CONFLICT_PROMPT.matchAll(/\{\{(\w+)\}\}/g)].map(match => match[1]))];
   assert.deepEqual(found.sort(), [...PLACEHOLDERS].sort());
-  assert.match(CONFLICT_PROMPT, /^You are a senior release engineer resolving ONE git cherry-pick conflict for ONE file\./);
+  assert.match(BASE_PROMPT, /^You are a senior release engineer resolving ONE git cherry-pick conflict for ONE file\./);
   assert.match(CONFLICT_PROMPT, /A wrong silent merge is worse than asking\./);
 
-  const filled = renderConflictPrompt({ taskId: 'PB-1', oursContent: 'price = "$&" // $1 `x`' });
-  assert.ok(filled.includes('price = "$&" // $1 `x`'), 'file contents are inserted as they are');
+  // Removing the insertions gives back the validated prompt exactly
+  let stripped = CONFLICT_PROMPT;
+  for (const insertion of INSERTIONS) {
+    stripped = stripped.replace(insertion.add, () => '');
+  }
+  assert.equal(stripped, BASE_PROMPT);
+
+  // What was asked for in the follow-up
+  assert.match(CONFLICT_PROMPT, /TASK_CLOSURE \(commits selected for this task/);
+  assert.match(CONFLICT_PROMPT, /COMMITS_ALREADY_ON_BASE/);
+  assert.match(CONFLICT_PROMPT, /A commit listed in TASK_CLOSURE belongs to the task even if its message has no task id\. Never treat OURS as incomplete just because the task id is missing from a commit; do not copy THEIRS code that is not in the delta or not required by a closure commit\./);
+  assert.match(CONFLICT_PROMPT, /"needs_commits": \[ "<symbol or path the delta requires that exists in THEIRS' history but not in OURS>" \]/);
+
+  const sample = 'price = "$&" // $1 `x`';
+  const filled = renderConflictPrompt({ taskId: 'PB-1', oursContent: sample });
+  assert.ok(filled.includes(sample), 'file contents are inserted as they are');
   assert.doesNotMatch(filled, /\{\{/);
 
   // Verbatim against the source it was taken from, when that file is around
   const source = process.env.RCP_CONFLICT_PROMPT_FILE;
   if (source && fs.existsSync(source)) {
-    assert.equal(CONFLICT_PROMPT, fs.readFileSync(source, 'utf8'));
+    assert.equal(BASE_PROMPT, fs.readFileSync(source, 'utf8'));
   }
 });
 
@@ -459,4 +473,42 @@ test('providers that report running out of tokens raise AiTruncatedError', async
 test('the default file-size limit fits what the model can write back', () => {
   const { getDefaultConfig } = require('../src/config/defaults');
   assert.equal(getDefaultConfig().ai.maxConflictFileBytes, 51200);
+});
+
+test('a class that only exists in an untagged commit: pre-check lists it and needs_dependency carries needs_commits', async () => {
+  const fx = createFixture();
+  try {
+    fx.commit('composer + controller', {
+      'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'ProBroker\\': 'app/' } } }),
+      'app/Controller.php': '<?php\nclass Controller\n{\n    public function index()\n    {\n        return 1;\n    }\n}\n'
+    });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-1-x');
+    fx.commit('add history class', { 'app/Kpi/KpiHistory.php': '<?php\nnamespace ProBroker\\Kpi;\nclass KpiHistory {}\n' });
+    const hash = fx.commit('[PB-1] use history', { 'app/Controller.php': '<?php\nuse ProBroker\\Kpi\\KpiHistory;\nclass Controller\n{\n    public function index()\n    {\n        return KpiHistory::latest();\n    }\n}\n' });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging moves on', { 'app/Controller.php': '<?php\nclass Controller\n{\n    public function index()\n    {\n        return 2;\n    }\n}\n' });
+    try { fx.git('cherry-pick', hash); } catch { /* the conflict is the point */ }
+
+    const prompts = [];
+    const result = await resolveCommitConflicts({
+      git: simpleGit(fx.work), cwd: fx.work, config: { ai: {}, release: {} }, taskId: 'PB-1', baseBranch: 'staging',
+      commits: [{ hash, message: '[PB-1] use history' }], index: 0, budget: { calls: 0 },
+      closure: { entries: [{ hash, subject: '[PB-1] use history', reason: 'tagged' }], alreadyOnBase: [{ hash: 'f'.repeat(40), subject: '[PB-0] already there' }] },
+      complete: async (prompt) => {
+        prompts.push(prompt);
+        return answers.needsDependency('app/Controller.php', ['ProBroker\\Kpi\\KpiHistory'], { needs_commits: ['ProBroker\\Kpi\\KpiHistory'] });
+      }
+    });
+
+    assert.equal(result.kind, 'needs_dependency');
+    assert.deepEqual(result.needsCommits, ['ProBroker\\Kpi\\KpiHistory']);
+    assert.deepEqual(result.missingFiles, ['app/Kpi/KpiHistory.php']);
+    assert.ok(prompts[0].includes('- ProBroker\\Kpi\\KpiHistory (expected at app/Kpi/KpiHistory.php)'));
+    assert.ok(prompts[0].includes(`${hash.slice(0, 9)} [PB-1] use history  [tagged]`));
+    assert.ok(prompts[0].includes('fffffffff [PB-0] already there'));
+  } finally {
+    fx.cleanup();
+  }
 });

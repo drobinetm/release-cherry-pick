@@ -100,7 +100,7 @@ const needsHuman = (reason, extra = {}) => ({ resolved: false, kind: 'needs_huma
 // Returns { resolved: true, files: [{ path, action, report? }] }, or
 //   { resolved: false, kind: 'needs_human', reason, questions, files }
 //   { resolved: false, kind: 'needs_dependency', reason, missingSymbols, orphan, files }
-async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget }) {
+async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget, closure = null }) {
   const limits = limitsFromConfig(config);
   const verifyCommands = (config && config.release && config.release.verifyCommands) || [];
   const done = [];
@@ -133,7 +133,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
       continue;
     }
 
-    const input = await buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file });
+    const input = await buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure });
     const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
     if ([input.ours, input.theirs, input.conflicted].some(isBinary)) {
       return needsHuman(`${label} is a binary file`, { files: done });
@@ -152,6 +152,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
         reason: `all ${orphan.total} hunk(s) of ${label} edit code that is not on the release branch`,
         missingSymbols: missing.map(symbol => symbol.name),
         missingFiles: missing.map(symbol => symbol.expected),
+        needsCommits: [],
         orphan,
         files: done
       };
@@ -180,6 +181,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
         reason: verdict.reason,
         missingSymbols: [...new Set([...verdict.missingSymbols, ...missing.map(symbol => symbol.name)])],
         missingFiles: missing.map(symbol => symbol.expected),
+        needsCommits: verdict.needsCommits,
         orphan,
         files: done
       };

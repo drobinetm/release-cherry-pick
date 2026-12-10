@@ -235,11 +235,25 @@ function readConventions(cwd) {
   return parts.join('\n\n');
 }
 
+// "hash subject  [reason]" for each commit selected for the task (the closure), oldest first. Without
+// a computed closure it is the commits being cherry-picked, which are the task's by definition.
+function describeTaskClosure(closure, commits) {
+  const entries = closure && closure.entries && closure.entries.length > 0
+    ? closure.entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}  [${entry.reason}${entry.detail ? `: ${entry.detail}` : ''}]`)
+    : commits.map(commit => `${commit.hash.slice(0, 9)} ${commit.message}  [selected]`);
+  return entries.join('\n');
+}
+
+function describeAlreadyOnBase(closure) {
+  const entries = (closure && closure.alreadyOnBase) || [];
+  return entries.length > 0 ? entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}`).join('\n') : '(none)';
+}
+
 const isBinary = (text) => typeof text === 'string' && text.includes('\0');
 
 // Values for every placeholder of the conflict prompt, for one file of the commit being applied
 // (`commits[index]`), plus the data the caller needs to decide (`ours`, `checks`).
-async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file }) {
+async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure = null }) {
   const commit = commits[index];
   const hash = commit.hash;
   const [ours, theirs, delta, fullMessage] = await Promise.all([
@@ -283,6 +297,8 @@ async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index
       anchorCheck: describeOrphans(orphan),
       knownSymbols: symbols.known.length > 0 ? symbols.known.join('\n') : '(none)',
       followingCommits: following.length > 0 ? following.join('\n') : '(none)',
+      taskClosure: describeTaskClosure(closure, commits),
+      commitsAlreadyOnBase: describeAlreadyOnBase(closure),
       conventions: readConventions(cwd)
     }
   };

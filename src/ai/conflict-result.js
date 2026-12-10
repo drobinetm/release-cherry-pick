@@ -88,7 +88,7 @@ function evaluateModelResult(result, { filePath, ours }) {
   const human = (reason, questions = []) => ({ outcome: 'needs_human', reason, questions });
 
   if (result.status === 'needs_dependency') {
-    return { outcome: 'needs_dependency', reason: 'the commit depends on work that is not on the release branch', missingSymbols: stringList(result.missing_symbols) };
+    return { outcome: 'needs_dependency', reason: 'the commit depends on work that is not on the release branch', missingSymbols: stringList(result.missing_symbols), needsCommits: stringList(result.needs_commits) };
   }
   if (result.status === 'needs_human') {
     return human('the model asked for a human decision', stringList(result.questions));
