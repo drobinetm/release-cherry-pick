@@ -12,7 +12,7 @@ const { parseModelResponse, evaluateModelResult, isLockOrGeneratedFile, isSecret
 const { CONFLICT_PROMPT, PLACEHOLDERS, renderConflictPrompt } = require('../src/ai/conflict-prompt');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
-const { generateWithOpenAICompatible, completeText } = require('../src/ai/client');
+const { generateWithOpenAICompatible, completeText, AiTruncatedError } = require('../src/ai/client');
 const { TOOL_DIR } = require('./helpers/git-fixture');
 const { findOrphanHunks, extractClassReferences, findMissingSymbols, listUnmergedFiles } = require('../src/git/conflict-context');
 
@@ -410,4 +410,53 @@ test('a resolver that throws leaves no cherry-pick in progress: it is aborted an
   } finally {
     fx.cleanup();
   }
+});
+
+test('an answer cut off at the token limit is needs_human with a clear message, and is not retried', async () => {
+  const { fx, queue, prompts, run } = setup();
+  try {
+    queue.push(new AiTruncatedError('provider'), answers.resolved('routes.php', MERGED));
+    const result = await run();
+    assert.equal(result.kind, 'needs_human');
+    assert.match(result.reason, /cut off at the output token limit: the file is too large for the AI to rewrite in one answer/);
+    assert.equal(prompts.length, 1, 'asking again would be cut off at the same place');
+  } finally {
+    fx.cleanup();
+  }
+
+  // truncated JSON that a provider returned as if it were complete
+  const second = setup();
+  try {
+    second.queue.push(answers.resolved('routes.php', MERGED).slice(0, 80));
+    const result = await second.run();
+    assert.equal(result.kind, 'needs_human');
+    assert.match(result.reason, /cut off \(truncated JSON\)/);
+  } finally {
+    second.fx.cleanup();
+  }
+});
+
+test('providers that report running out of tokens raise AiTruncatedError', async () => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: '{"status": "resol' }, finish_reason: 'length' }] }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await assert.rejects(
+      generateWithOpenAICompatible({ apiKey: 'k', model: 'm', prompt: 'p', baseURL: `http://127.0.0.1:${server.address().port}/v1` }),
+      (error) => error instanceof AiTruncatedError && error.code === 'AI_TRUNCATED'
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('the default file-size limit fits what the model can write back', () => {
+  const { getDefaultConfig } = require('../src/config/defaults');
+  assert.equal(getDefaultConfig().ai.maxConflictFileBytes, 51200);
 });

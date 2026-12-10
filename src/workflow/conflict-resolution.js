@@ -76,6 +76,10 @@ async function callProvider(complete, prompt) {
   try {
     return { text: await complete(prompt) };
   } catch (firstError) {
+    // Cut off at the token limit: asking again would be cut off at the same place
+    if (firstError && firstError.code === 'AI_TRUNCATED') {
+      return { error: `${firstError.message}: the file is too large for the AI to rewrite in one answer` };
+    }
     logger.warn(`AI provider error (${firstError.message}); retrying once`);
     try {
       return { text: await complete(prompt) };

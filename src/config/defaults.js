@@ -39,7 +39,9 @@ const defaultConfig = {
     acknowledgedProvider: '',
     // Limits of the AI conflict resolution (--ai-resolve): files per commit, bytes per file, calls per run
     maxConflictFiles: 15,
-    maxConflictFileBytes: 204800,
+    // ~50 KB: a file larger than the model can write back in one answer (see CONFLICT_MAX_TOKENS)
+    // would come back cut off
+    maxConflictFileBytes: 51200,
     maxConflictCalls: 30
   },
   release: {

@@ -56,7 +56,9 @@ function parseModelResponse(text) {
   try {
     parsed = JSON.parse(body);
   } catch (error) {
-    return { error: `the answer is not valid JSON (${error.message})` };
+    // An answer that starts like the JSON object but never closes it was cut off
+    const cutOff = body.startsWith('{') && !body.endsWith('}');
+    return { error: cutOff ? 'the answer looks cut off (truncated JSON), probably at the output token limit' : `the answer is not valid JSON (${error.message})` };
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { error: 'the answer is not a JSON object' };

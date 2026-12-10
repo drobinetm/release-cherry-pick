@@ -9,6 +9,15 @@ const {
 } = require('../config/ai-providers');
 
 const DEFAULT_MAX_TOKENS = 4096;
+
+// The model ran out of output tokens: what it wrote is cut off and must not be used as an answer
+class AiTruncatedError extends Error {
+  constructor(provider) {
+    super(`the ${provider} answer was cut off at the output token limit`);
+    this.name = 'AiTruncatedError';
+    this.code = 'AI_TRUNCATED';
+  }
+}
 // A provider that never answers must not hang the release
 const DEFAULT_TIMEOUT_MS = 120000;
 
@@ -36,6 +45,9 @@ async function generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens
     max_tokens: maxTokens,
     messages: [{ role: 'user', content: prompt }]
   });
+  if (response.stop_reason === 'max_tokens') {
+    throw new AiTruncatedError('Anthropic');
+  }
   const textBlock = response.content.find((b) => b.type === 'text');
   if (!textBlock) {
     throw new Error('Anthropic response contained no text block');
@@ -62,6 +74,9 @@ async function generateWithGoogle({ apiKey, model, prompt, maxTokens = DEFAULT_M
   }
 
   const data = JSON.parse(response.text);
+  if (data.candidates && data.candidates[0] && data.candidates[0].finishReason === 'MAX_TOKENS') {
+    throw new AiTruncatedError('Google');
+  }
   const parts = data.candidates && data.candidates[0] && data.candidates[0].content
     ? data.candidates[0].content.parts || []
     : [];
@@ -108,6 +123,9 @@ async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, ma
     const hint = finishReason ? ` (finish_reason: ${finishReason})` : ` — raw response: ${JSON.stringify(data).slice(0, 300)}`;
     throw new Error(`Provider response contained no content${hint}`);
   }
+  if (choice.finish_reason === 'length') {
+    throw new AiTruncatedError('provider');
+  }
   return content.trim();
 }
 
@@ -149,6 +167,7 @@ async function completeText(settings, prompt, { maxTokens = DEFAULT_MAX_TOKENS, 
 }
 
 module.exports = {
+  AiTruncatedError,
   DEFAULT_MAX_TOKENS,
   DEFAULT_TIMEOUT_MS,
   resolveAiSettings,
