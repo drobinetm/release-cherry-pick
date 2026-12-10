@@ -263,6 +263,8 @@ async function abortCherryPick() {
 }
 
 module.exports = {
+  escapeRegex,
+  taggedSubjectRegex,
   cherryPickCommits,
   getCommitsToCherryPick,
   findLooseTaskCommits,

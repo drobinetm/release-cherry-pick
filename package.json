@@ -15,6 +15,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
+    "test": "node scripts/run-tests.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "sandbox:create": "bash scripts/sandbox/make-sandbox.sh",
