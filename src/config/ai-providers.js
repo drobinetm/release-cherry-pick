@@ -216,8 +216,8 @@ async function listModelsLive(providerId, provider, apiKey, baseURL) {
 
     if (providerId === 'google') {
       const response = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=200`,
-        {},
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+        { headers: { 'x-goog-api-key': apiKey } },
         LIVE_TIMEOUT_MS
       );
       if (!response.ok) return null;
