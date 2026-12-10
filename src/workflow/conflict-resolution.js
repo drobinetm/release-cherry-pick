@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const logger = require('../utils/logger');
+const { getDefaultConfig } = require('../config/defaults');
 const { renderConflictPrompt } = require('../ai/conflict-prompt');
 const {
   parseModelResponse,
@@ -13,7 +14,11 @@ const {
 } = require('../ai/conflict-result');
 const { listUnmergedFiles, buildConflictInput, isBinary } = require('../git/conflict-context');
 
-const DEFAULT_LIMITS = { maxFiles: 15, maxFileBytes: 200 * 1024, maxCalls: 30 };
+// The defaults live in config/defaults.js only
+const DEFAULT_LIMITS = (() => {
+  const ai = getDefaultConfig().ai;
+  return { maxFiles: ai.maxConflictFiles, maxFileBytes: ai.maxConflictFileBytes, maxCalls: ai.maxConflictCalls };
+})();
 const VERIFY_TIMEOUT_MS = 60000;
 
 function limitsFromConfig(config) {

@@ -8,6 +8,8 @@ const { resolveAiSettings, completeText } = require('../ai/client');
 // A resolved file can be as large as the file itself, so the answer needs far more room than the
 // MR text does
 const CONFLICT_MAX_TOKENS = 16384;
+// ...and more time to write it than a short MR description takes
+const CONFLICT_TIMEOUT_MS = 300000;
 
 const QUESTION = 'Authorize the AI to fix the conflicts found on the branches?';
 
@@ -33,7 +35,7 @@ async function createAiConflictGate({ options, config, ask = askWithInquirer }) 
   return {
     available: Boolean(settings) && flag !== false,
     budget: { calls: 0 },
-    complete: (prompt) => completeText(settings, prompt, { maxTokens: CONFLICT_MAX_TOKENS }),
+    complete: (prompt) => completeText(settings, prompt, { maxTokens: CONFLICT_MAX_TOKENS, timeoutMs: CONFLICT_TIMEOUT_MS }),
     async authorized() {
       if (decision === null) {
         logger.warn(`The AI provider (${settings.providerId}) would receive the SOURCE CODE of the conflicted files (the release branch's version, the commit's version and the commit's changes), not just task and commit messages. Lock files and secrets are never sent.`);

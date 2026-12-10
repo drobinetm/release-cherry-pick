@@ -10,6 +10,10 @@ const answers = require('./helpers/model-answers');
 const { resolveCommitConflicts, splitCommand } = require('../src/workflow/conflict-resolution');
 const { parseModelResponse, evaluateModelResult, isLockOrGeneratedFile, isSecretFile, isDocumentationFile } = require('../src/ai/conflict-result');
 const { CONFLICT_PROMPT, PLACEHOLDERS, renderConflictPrompt } = require('../src/ai/conflict-prompt');
+const http = require('node:http');
+const { spawnSync } = require('node:child_process');
+const { generateWithOpenAICompatible, completeText } = require('../src/ai/client');
+const { TOOL_DIR } = require('./helpers/git-fixture');
 const { findOrphanHunks, extractClassReferences, findMissingSymbols, listUnmergedFiles } = require('../src/git/conflict-context');
 
 const BASE = '<?php\nreturn [\n    \'a\',\n];\n';
@@ -359,4 +363,51 @@ test('parseModelResponse / evaluateModelResult basics', () => {
   assert.match(parseModelResponse('[]').error, /not a JSON object/);
   assert.equal(evaluateModelResult(JSON.parse(answers.resolved('a.php', 'x\n')), { filePath: 'a.php', ours: null }).outcome, 'accepted');
   assert.equal(evaluateModelResult(JSON.parse(answers.resolved('a.php', '')), { filePath: 'a.php', ours: 'x\n' }).outcome, 'needs_human');
+});
+
+test('a provider that never answers times out instead of hanging the release', async () => {
+  const server = http.createServer(() => { /* never responds */ });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseURL = `http://127.0.0.1:${server.address().port}/v1`;
+  try {
+    await assert.rejects(
+      generateWithOpenAICompatible({ apiKey: 'k', model: 'm', prompt: 'p', baseURL, timeoutMs: 150 }),
+      /did not answer within/
+    );
+    await assert.rejects(
+      completeText({ providerId: 'other', apiKey: 'k', model: 'm', baseURL }, 'p', { timeoutMs: 150 }),
+      /did not answer within/
+    );
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('a resolver that throws leaves no cherry-pick in progress: it is aborted and reported as unresolved', () => {
+  const fx = createFixture();
+  try {
+    const commit = fx.conflict({ files: { 'routes.php': { base: BASE, ours: OURS, theirs: THEIRS } } });
+    fx.git('cherry-pick', '--abort');
+
+    // cherry-pick.js binds to the working directory when it loads, so it runs in a child process there
+    const script = `
+      process.chdir(${JSON.stringify(fx.work)});
+      const { cherryPickCommits } = require(${JSON.stringify(`${TOOL_DIR}/src/git/cherry-pick`)});
+      cherryPickCommits('feature/PB-1-x', 'PB-1', 'staging', [${JSON.stringify(commit)}], {
+        resolveConflict: async () => { throw new Error('boom'); }
+      }).then(result => console.log('RESULT ' + JSON.stringify(result)));
+    `;
+    const run = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const result = JSON.parse(run.stdout.split('RESULT ')[1]);
+
+    assert.equal(result.success, false);
+    assert.equal(result.conflicts[0].resolution.kind, 'needs_human');
+    assert.match(result.conflicts[0].resolution.reason, /boom/);
+    assert.equal(fx.git('status', '--porcelain'), '');
+    assert.throws(() => fx.git('rev-parse', '-q', '--verify', 'CHERRY_PICK_HEAD'), 'no cherry-pick left in progress');
+  } finally {
+    fx.cleanup();
+  }
 });

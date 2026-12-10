@@ -356,7 +356,7 @@ async function runRelease(options = {}) {
           const resolveConflict = async ({ commits: picked, index, files }) => {
             if (!aiGate.available || options.listBranches) return null;
             const explained = await dependenciesExplainConflict({
-              branchInfo, commits, conflictFiles: files, depth, maxDepth, handled, seenUntagged, stagingBranch, isKnownTask, git
+              branchInfo, commits: picked, conflictFiles: files, depth, maxDepth, handled, seenUntagged, stagingBranch, isKnownTask, git
             });
             if (explained || !(await aiGate.authorized())) return null;
             return resolveCommitConflicts({

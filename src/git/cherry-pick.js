@@ -50,18 +50,28 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
         } else if (error.message.includes('CONFLICT') || conflictedFiles.length > 0) {
           logger.error(`Conflict detected in commit: ${commit.hash}`);
 
-          const resolution = resolveConflict ? await resolveConflict({ commit, commits, index, files: conflictedFiles }) : null;
-          if (resolution && resolution.resolved) {
-            const outcome = await finishResolvedCommit();
-            if (outcome === 'skipped') {
-              emptyCount++;
-              logger.warn(`Commit ${commit.hash.slice(0, 8)} became empty after the resolution — skipped`);
-            } else {
-              pickedCount++;
-              logger.success(`Resolved and cherry-picked: ${commit.message.substring(0, 50)}...`);
+          // A failure of the callback (or of continuing the commit) must not leave the cherry-pick
+          // half done: it is reported like an unresolved conflict and aborted below
+          let resolution = null;
+          if (resolveConflict) {
+            try {
+              resolution = await resolveConflict({ commit, commits, index, files: conflictedFiles });
+              if (resolution && resolution.resolved) {
+                const outcome = await finishResolvedCommit();
+                if (outcome === 'skipped') {
+                  emptyCount++;
+                  logger.warn(`Commit ${commit.hash.slice(0, 8)} became empty after the resolution — skipped`);
+                } else {
+                  pickedCount++;
+                  logger.success(`Resolved and cherry-picked: ${commit.message.substring(0, 50)}...`);
+                }
+                aiResolved.push({ commit: commit.hash, message: commit.message, files: resolution.files });
+                continue;
+              }
+            } catch (hookError) {
+              logger.warn(`Conflict resolution failed for ${commit.hash.slice(0, 8)}: ${hookError.message}`);
+              resolution = { resolved: false, kind: 'needs_human', reason: `the conflict resolution failed: ${hookError.message}`, questions: [] };
             }
-            aiResolved.push({ commit: commit.hash, message: commit.message, files: resolution.files });
-            continue;
           }
 
           conflicts.push({

@@ -9,9 +9,28 @@ const {
 } = require('../config/ai-providers');
 
 const DEFAULT_MAX_TOKENS = 4096;
+// A provider that never answers must not hang the release
+const DEFAULT_TIMEOUT_MS = 120000;
 
-async function generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens = DEFAULT_MAX_TOKENS }) {
-  const client = new Anthropic({ apiKey, baseURL: baseURL || undefined });
+// The whole exchange (headers and body) must finish within `timeoutMs`. Returns { ok, status, text }.
+async function requestWithTimeout(url, init, timeoutMs) {
+  const controller = new globalThis.AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await globalThis.fetch(url, { ...init, signal: controller.signal });
+    return { ok: response.ok, status: response.status, text: await response.text() };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`the AI provider did not answer within ${Math.round(timeoutMs / 1000)} s`, { cause: error });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens = DEFAULT_MAX_TOKENS, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  const client = new Anthropic({ apiKey, baseURL: baseURL || undefined, timeout: timeoutMs, maxRetries: 1 });
   const response = await client.messages.create({
     model,
     max_tokens: maxTokens,
@@ -26,24 +45,23 @@ async function generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens
 
 const GOOGLE_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-async function generateWithGoogle({ apiKey, model, prompt, maxTokens = DEFAULT_MAX_TOKENS }) {
+async function generateWithGoogle({ apiKey, model, prompt, maxTokens = DEFAULT_MAX_TOKENS, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   // The key goes in a header, never in the URL, where it would end up in proxy/access logs
   const url = `${GOOGLE_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
-  const response = await globalThis.fetch(url, {
+  const response = await requestWithTimeout(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { maxOutputTokens: maxTokens }
     })
-  });
+  }, timeoutMs);
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`Google API error ${response.status}: ${errorBody}`);
+    throw new Error(`Google API error ${response.status}: ${response.text}`);
   }
 
-  const data = await response.json();
+  const data = JSON.parse(response.text);
   const parts = data.candidates && data.candidates[0] && data.candidates[0].content
     ? data.candidates[0].content.parts || []
     : [];
@@ -54,12 +72,12 @@ async function generateWithGoogle({ apiKey, model, prompt, maxTokens = DEFAULT_M
   return text;
 }
 
-async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, maxTokens = DEFAULT_MAX_TOKENS }) {
+async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, maxTokens = DEFAULT_MAX_TOKENS, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   if (!baseURL) {
     throw new Error('No API base URL configured for this provider');
   }
   const url = `${String(baseURL).replace(/\/+$/, '')}/chat/completions`;
-  const response = await globalThis.fetch(url, {
+  const response = await requestWithTimeout(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -73,14 +91,13 @@ async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, ma
       max_tokens: maxTokens,
       messages: [{ role: 'user', content: prompt }]
     })
-  });
+  }, timeoutMs);
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`Provider API error ${response.status}: ${errorBody}`);
+    throw new Error(`Provider API error ${response.status}: ${response.text}`);
   }
 
-  const data = await response.json();
+  const data = JSON.parse(response.text);
   const choice = data.choices && data.choices[0];
   const content = choice && choice.message ? choice.message.content : null;
   if (!content) {
@@ -120,19 +137,20 @@ async function resolveAiSettings(config) {
 }
 
 // One prompt in, the model's text out, through whichever provider the settings name
-async function completeText(settings, prompt, { maxTokens = DEFAULT_MAX_TOKENS } = {}) {
+async function completeText(settings, prompt, { maxTokens = DEFAULT_MAX_TOKENS, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const { providerId, apiKey, model, baseURL } = settings;
   if (providerId === 'anthropic' || (baseURL && baseURL.includes('api.anthropic.com'))) {
-    return generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens });
+    return generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens, timeoutMs });
   }
   if (providerId === 'google') {
-    return generateWithGoogle({ apiKey, model, prompt, maxTokens });
+    return generateWithGoogle({ apiKey, model, prompt, maxTokens, timeoutMs });
   }
-  return generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, maxTokens });
+  return generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, maxTokens, timeoutMs });
 }
 
 module.exports = {
   DEFAULT_MAX_TOKENS,
+  DEFAULT_TIMEOUT_MS,
   resolveAiSettings,
   completeText,
   generateWithAnthropic,

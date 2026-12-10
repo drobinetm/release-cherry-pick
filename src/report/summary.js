@@ -105,7 +105,10 @@ function generateMarkdownSummary(releaseStatus) {
     }
 
     markdown += `\n`;
-    markdown += buildAiReportSection(result.aiResolved, '####') ? `${buildAiReportSection(result.aiResolved, '####')}\n` : '';
+    const aiSection = buildAiReportSection(result.aiResolved, '####');
+    if (aiSection) {
+      markdown += `${aiSection}\n`;
+    }
   }
 
   return markdown;
