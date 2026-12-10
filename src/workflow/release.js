@@ -8,7 +8,7 @@ const { loadConfig, saveConfig } = require('../config/loader');
 const { setupWizard, ensureAiSettings } = require('../config/setup');
 const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash, extractTaskIdFromBranch, describeBranch, isTaskId } = require('../git/branch-parser');
 const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, resolveBranchNameForTaskId } = require('../git/branch-selector');
-const { buildReleaseBranchName, createReleaseBranch, pushBranch } = require('../git/release-branch');
+const { buildReleaseBranchName, createReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
 const { captureStartingPoint, restoreStartingPoint, runInterruptible } = require('../git/repo-state');
 const { cherryPickCommits, getCommitsToCherryPick, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
 const gitlab = require('../gitlab/client');
@@ -80,6 +80,9 @@ async function runRelease(options = {}) {
   // fetch/pull/push against origin too, so an HTTPS remote doesn't prompt for a username/password
   // on every git operation for the rest of this run.
   await configureGitCredentials(config);
+
+  // Release checks out and pulls the staging branch, so make sure it exists before touching anything
+  await assertStagingBranchExists(config.git.stagingBranch);
 
   // Get branches to process. Every source branch is listed once up front: local ones (by default)
   // plus origin's, the fallback for branches that don't exist locally.

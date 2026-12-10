@@ -17,6 +17,29 @@ function buildReleaseBranchName(sourceBranch, branchPrefix = {}) {
   return `${branchPrefix.release || 'release/'}${name}`;
 }
 
+// Fails fast, with an actionable message, when the staging branch can't be used as the base:
+// createReleaseBranch checks it out and pulls it from origin, so it must exist on origin (a local
+// copy alone isn't enough: the pull would fail with a raw git error).
+async function assertStagingBranchExists(stagingBranch) {
+  try {
+    await git.fetch();
+  } catch (error) {
+    throw new GitError(`Could not fetch from origin to check the staging branch "${stagingBranch}": ${error.message}`);
+  }
+
+  const remote = (await git.branch(['-r'])).all.includes(`origin/${stagingBranch}`);
+  if (remote) {
+    return true;
+  }
+
+  const local = (await git.branchLocal()).all.includes(stagingBranch);
+  throw new GitError(
+    local
+      ? `Staging branch "${stagingBranch}" exists locally but not on origin, so it can't be pulled. Push it, or set git.stagingBranch to the right branch (release-cherry-pick config).`
+      : `Staging branch "${stagingBranch}" was not found locally or on origin. Check git.stagingBranch (release-cherry-pick config) or fetch the branch.`
+  );
+}
+
 async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', branchPrefix = {}) {
   const releaseBranchName = buildReleaseBranchName(sourceBranch, branchPrefix);
 
@@ -99,6 +122,7 @@ async function pushBranch(branchName) {
 
 module.exports = {
   buildReleaseBranchName,
+  assertStagingBranchExists,
   createReleaseBranch,
   checkoutBranch,
   getLatestCommitHash,
