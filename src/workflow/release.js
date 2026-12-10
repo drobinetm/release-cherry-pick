@@ -9,7 +9,7 @@ const { setupWizard, ensureAiSettings } = require('../config/setup');
 const { ensureAiConsent } = require('../config/ai-consent');
 const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash, extractTaskIdFromBranch, describeBranch, isTaskId } = require('../git/branch-parser');
 const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, resolveBranchNameForTaskId } = require('../git/branch-selector');
-const { buildReleaseBranchName, createReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
+const { buildReleaseBranchName, createReleaseBranch, discardReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
 const { captureStartingPoint, restoreStartingPoint, runInterruptible } = require('../git/repo-state');
 const { cherryPickCommits, getCommitsToCherryPick, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
 const gitlab = require('../gitlab/client');
@@ -19,6 +19,8 @@ const { createMR } = require('../gitlab/mr-creator');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
 const { offerDocs } = require('../doc/docs-flow');
+const { resolveDependencies } = require('./dependencies-flow');
+const { findSupersetBranch } = require('../git/task-branches');
 const { ConfigError, GitError } = require('../utils/errors');
 
 async function runRelease(options = {}) {
@@ -27,6 +29,9 @@ async function runRelease(options = {}) {
   }
   if (options.local && options.listBranches) {
     throw new ConfigError('--local cannot be combined with --list-branches: that mode opens the MR straight from the source branch, which must exist on origin');
+  }
+  if (options.withDependencies && options.dependencies === false) {
+    throw new ConfigError('--with-dependencies and --no-dependencies cannot be used together');
   }
   // --commits PB-123=abc1234,... : extra commits to cherry-pick per task (malformed values fail here)
   const commitsByTask = parseCommitSpecs(options.commits);
@@ -92,13 +97,26 @@ async function runRelease(options = {}) {
   const sourceMode = resolveSourceMode(options, config);
   const catalog = await getBranchCatalog(config.git.branchPrefix, sourceMode);
   const branchNames = [...catalog.keys()].sort();
+  // Which of several branches for one task ID contains all the tagged commits of the others
+  const compareBranches = async (taskId, names) => {
+    try {
+      const candidates = names.map(name => ({
+        name,
+        ref: sourceMode === 'local' && catalog.get(name) && catalog.get(name).local ? name : `origin/${name}`
+      }));
+      return await findSupersetBranch(taskId, candidates, config.git.stagingBranch);
+    } catch (error) {
+      logger.warn(`Could not compare the branches of ${taskId}: ${error.message}`);
+      return {};
+    }
+  };
 
   if (options.file) {
     // Parse branches from file
     try {
       const branchList = parseBranchListFile(options.file);
       logger.info(`Loaded ${branchList.length} task(s) from file, resolving real branch names...`);
-      branches = await resolveTasksToBranches(branchList, config.git.branchPrefix, branchNames, sourceMode);
+      branches = await resolveTasksToBranches(branchList, config.git.branchPrefix, branchNames, sourceMode, compareBranches);
     } catch (error) {
       logger.error(error.message);
       return;
@@ -110,7 +128,8 @@ async function runRelease(options = {}) {
       branchEntries.filter(e => isTaskId(e.name)).map(e => ({ taskId: e.name, extraCommits: e.extraCommits })),
       config.git.branchPrefix,
       branchNames,
-      sourceMode
+      sourceMode,
+      compareBranches
     );
 
     for (const entry of branchEntries) {
@@ -197,6 +216,14 @@ async function runRelease(options = {}) {
   await attachSourceRefs(branches, catalog, sourceMode);
   attachExtraHashes(branches, commitsByTask);
 
+  // Branch info for a task found as a dependency of another one (same lookup as the requested ones)
+  const buildBranchInfoForTask = async (taskId) => {
+    const [info] = await resolveTasksToBranches([{ taskId }], config.git.branchPrefix, branchNames, sourceMode, compareBranches);
+    await attachSourceRefs([info], catalog, sourceMode);
+    attachExtraHashes([info], commitsByTask);
+    return info;
+  };
+
   // Process each branch
   const releaseStatus = new ReleaseStatus();
   let projectMembers = null;
@@ -207,167 +234,251 @@ async function runRelease(options = {}) {
   // midway, it's unfinished and unpushed, so it's discarded too
   let unfinishedBranch = null;
 
+  // What to do when a task's conflict is explained by other unreleased work: ask (default),
+  // --with-dependencies (release them) or --no-dependencies (report the task as BLOCKED)
+  const dependencyMode = options.withDependencies ? 'yes' : (options.dependencies === false ? 'no' : 'ask');
+  const maxDepth = resolveMaxDependencyDepth(options, config);
+  const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
+
   // Cleanup (return to the starting branch, delete empty release branches) runs when the loop
   // ends, if it throws, and on Ctrl+C
   await runInterruptible(async (signal) => {
-    for (const branchInfo of branches) {
-      if (signal.interrupted) break;
-      logger.header(`Processing ${branchInfo.taskId}`);
+    const outcome = (status, branch = null, mrLink = null) => ({ status, branch, mrLink });
+
+    // Releases one task and returns { status, branch, mrLink }. With `baseOwner` the release branch
+    // is stacked on a dependency's release branch (and its MR targets it) instead of staging.
+    // When the cherry-pick conflicts because the task builds on other unreleased work, and the user
+    // agrees, those dependencies are released first (recursively, `chain` guards against cycles
+    // and `depth` against runaway chains) and the task is retried on top of them.
+    const processTask = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
+      const { taskId } = branchInfo;
+      const stagingBranch = config.git.stagingBranch;
+      const expectedBranch = buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix);
       let createdBranch = null;
 
       if (branchInfo.missingReason) {
         logger.error(branchInfo.missingReason);
-        releaseStatus.markNoProcede(
-          branchInfo.taskId,
-          buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix),
-          [branchInfo.missingReason]
-        );
-        continue;
+        releaseStatus.markNoProcede(taskId, expectedBranch, [branchInfo.missingReason]);
+        return outcome('NO PROCEDE');
       }
+
+      // Release branches this one is stacked on, nearest last; `base` is the one to branch from
+      const stacked = baseOwner ? [baseOwner] : [];
+      let base = baseOwner ? baseOwner.branch : null;
+      const handled = new Set([taskId]);
+      const seenUntagged = new Set();
 
       try {
         // Pick the commits first: it may prompt, and an invalid commit hash should fail before
         // any release branch is created. Only commits tagged "[taskId]" that aren't on staging,
         // plus — if the user agrees — the ones mentioning the task without following the
-        // convention, plus any given by hash.
-        const commits = options.listBranches ? null : await selectTaskCommits(branchInfo, config, releaseStatus);
-        if (signal.interrupted) break;
-
-        // Create release branch
-        const releaseBranch = await createReleaseBranch(
-          branchInfo.branchName,
-          config.git.stagingBranch,
-          config.git.branchPrefix
-        );
-
-        if (!releaseBranch.success) {
-          releaseStatus.markNoProcede(branchInfo.taskId, releaseBranch.branch, [releaseBranch.reason]);
-          continue;
+        // convention, plus any given by hash (or chosen as dependencies of another task).
+        let commits = options.listBranches ? null : await selectTaskCommits(branchInfo, config, releaseStatus);
+        if (signal.interrupted) return outcome('INTERRUPTED');
+        if (commits && extraCommits.length > 0) {
+          commits = await addCommits(branchInfo, commits, extraCommits, stagingBranch);
         }
-        createdBranch = releaseBranch.branch;
-        unfinishedBranch = createdBranch;
-        if (signal.interrupted) break;
 
-        if (options.listBranches) {
-          // -l: skip cherry-pick entirely. The release branch is left identical to staging —
-          // it's only a reserved name for this task — and the MR is opened straight from the
-          // original source branch into staging, so GitLab (not this tool) does the actual merge.
+        for (;;) {
+          // Create release branch
+          const releaseBranch = await createReleaseBranch(
+            branchInfo.branchName,
+            stagingBranch,
+            config.git.branchPrefix,
+            { baseBranch: base }
+          );
+
+          if (!releaseBranch.success) {
+            releaseStatus.markNoProcede(taskId, releaseBranch.branch, [releaseBranch.reason]);
+            return outcome('NO PROCEDE', releaseBranch.branch);
+          }
+          createdBranch = releaseBranch.branch;
+          unfinishedBranch = createdBranch;
+          if (signal.interrupted) return outcome('INTERRUPTED');
+
+          if (options.listBranches) {
+            // -l: skip cherry-pick entirely. The release branch is left identical to staging —
+            // it's only a reserved name for this task — and the MR is opened straight from the
+            // original source branch into staging, so GitLab (not this tool) does the actual merge.
+            let mrLink = null;
+            if (config.release.autoCreateMR) {
+              try {
+                await pushBranch(releaseBranch.branch);
+                unfinishedBranch = null;
+                if (signal.interrupted) return outcome('INTERRUPTED');
+
+                if (!projectMembers) {
+                  projectMembers = await gitlab.getProjectMembers(config);
+                }
+                const reviewers = await selectReviewer(projectMembers, config.release);
+                if (signal.interrupted) return outcome('INTERRUPTED');
+
+                // Commits are only read to build the MR description text, nothing is cherry-picked
+                // here — so merge commits are kept in the list instead of being excluded/warned
+                // about as "can't cherry-pick a merge", which wouldn't apply in this mode.
+                const listed = await getCommitsToCherryPick(branchInfo.branchName, taskId, stagingBranch, {
+                  excludeMerges: false,
+                  sourceRef: branchInfo.sourceRef
+                });
+
+                const mr = await createMR(config, {
+                  sourceBranch: branchInfo.branchName,
+                  targetBranch: stagingBranch,
+                  taskId,
+                  description: branchInfo.description,
+                  commits: listed,
+                  reviewers,
+                  members: projectMembers
+                });
+                mrLink = mr.url;
+              } catch (error) {
+                if (signal.interrupted) return outcome('INTERRUPTED');
+                logger.warn(`Failed to create MR: ${error.message}`);
+              }
+            }
+
+            releaseStatus.markProcede(taskId, releaseBranch.branch, mrLink);
+            unfinishedBranch = null;
+            logger.success(`${taskId} completed successfully (no cherry-pick — MR opened from ${branchInfo.branchName})`);
+            return outcome('PROCEDE', releaseBranch.branch, mrLink);
+          }
+
+          const cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits);
+          if (signal.interrupted) return outcome('INTERRUPTED');
+
+          if (!cherryPickResult.success) {
+            const conflictFiles = cherryPickResult.conflicts.flatMap(c => c.files);
+
+            // Is the conflict explained by other unreleased work? (never acts without a yes)
+            const resolution = await resolveDependencies({
+              branchInfo, commits, conflictFiles, depth, maxDepth, chain, handled, seenUntagged,
+              mode: dependencyMode, stagingBranch, releaseStatus, isKnownTask
+            });
+            if (signal.interrupted) return outcome('INTERRUPTED');
+
+            if (resolution.kind === 'none') {
+              // Plain conflict: do nothing further for this branch (no push, no MR) — just record it.
+              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles);
+              emptyBranches.push(createdBranch);
+              unfinishedBranch = null;
+              return outcome('CONFLICT', releaseBranch.branch);
+            }
+
+            if (resolution.kind === 'declined' || resolution.kind === 'cycle') {
+              releaseStatus.markBlocked(taskId, releaseBranch.branch, resolution.dependsOn, resolution.reason);
+              emptyBranches.push(createdBranch);
+              unfinishedBranch = null;
+              return outcome('BLOCKED', releaseBranch.branch);
+            }
+
+            // Authorized: drop the conflicted attempt (local, never pushed), release the
+            // dependencies one on top of the other, then retry this task on top of them
+            await discardReleaseBranch(createdBranch, base || stagingBranch);
+            createdBranch = null;
+            unfinishedBranch = null;
+
+            for (const dependency of resolution.tasks) {
+              const dependencyId = dependency.taskId;
+              logger.header(`Dependency of ${taskId}: ${dependencyId}`);
+              const dependencyInfo = await buildBranchInfoForTask(dependencyId);
+              const dependencyResult = await processTask(dependencyInfo, {
+                chain: [...chain, taskId],
+                depth: depth + 1,
+                baseOwner: stacked.length > 0 ? stacked[stacked.length - 1] : null,
+                extraCommits: resolution.extraByTask.get(dependencyId) || []
+              });
+              if (signal.interrupted) return outcome('INTERRUPTED');
+              handled.add(dependencyId);
+
+              if (dependencyResult.status === 'PROCEDE') {
+                stacked.push({ taskId: dependencyId, branch: dependencyResult.branch, mrLink: dependencyResult.mrLink });
+                base = dependencyResult.branch;
+              } else if (dependencyResult.status !== 'SKIPPED') {
+                // The chain stops here: nothing is created for the dependents
+                const reason = `Depends on ${dependencyId}, which ended ${dependencyResult.status}`;
+                logger.error(`${taskId}: ${reason}`);
+                releaseStatus.markBlocked(taskId, expectedBranch, [{ taskId: dependencyId, branch: dependencyResult.branch, status: dependencyResult.status }], reason);
+                return outcome('BLOCKED', expectedBranch);
+              }
+            }
+
+            if (resolution.own.length > 0) {
+              commits = await addCommits(branchInfo, commits, resolution.own, stagingBranch);
+            }
+            logger.info(`Retrying ${taskId} on top of ${base || stagingBranch}`);
+            continue;
+          }
+
+          if (cherryPickResult.commitsCherryPicked === 0) {
+            // No real commits landed (either none were found tagged for this task, or they were
+            // all already applied / empty diffs) — nothing to push or open an MR for.
+            const reason = cherryPickResult.commitsAlreadyApplied > 0
+              ? `Changes already present on ${base || stagingBranch} — nothing to release`
+              : `No commits tagged [${taskId}] found on ${branchInfo.branchName}`;
+            releaseStatus.markSkipped(taskId, releaseBranch.branch, reason);
+            logger.warn(`${taskId}: ${reason}`);
+            emptyBranches.push(createdBranch);
+            unfinishedBranch = null;
+            return outcome('SKIPPED', releaseBranch.branch);
+          }
+
+          // Create MR if configured: stacked releases target their dependency's release branch
+          // (GitLab retargets it to staging when that MR is merged and its branch removed)
           let mrLink = null;
           if (config.release.autoCreateMR) {
             try {
               await pushBranch(releaseBranch.branch);
+              // Pushed: from here on the branch is kept even if interrupted
               unfinishedBranch = null;
-              if (signal.interrupted) break;
+              if (signal.interrupted) return outcome('INTERRUPTED');
 
               if (!projectMembers) {
                 projectMembers = await gitlab.getProjectMembers(config);
               }
               const reviewers = await selectReviewer(projectMembers, config.release);
-              if (signal.interrupted) break;
-
-              // Commits are only read to build the MR description text, nothing is cherry-picked
-              // here — so merge commits are kept in the list instead of being excluded/warned
-              // about as "can't cherry-pick a merge", which wouldn't apply in this mode.
-              const commits = await getCommitsToCherryPick(branchInfo.branchName, branchInfo.taskId, config.git.stagingBranch, {
-                excludeMerges: false,
-                sourceRef: branchInfo.sourceRef
-              });
+              if (signal.interrupted) return outcome('INTERRUPTED');
 
               const mr = await createMR(config, {
-                sourceBranch: branchInfo.branchName,
-                targetBranch: config.git.stagingBranch,
-                taskId: branchInfo.taskId,
+                sourceBranch: releaseBranch.branch,
+                targetBranch: base || stagingBranch,
+                taskId,
                 description: branchInfo.description,
-                commits,
+                commits: cherryPickResult.commits,
                 reviewers,
-                members: projectMembers
+                members: projectMembers,
+                dependencies: stacked
               });
               mrLink = mr.url;
             } catch (error) {
-              if (signal.interrupted) break;
+              if (signal.interrupted) return outcome('INTERRUPTED');
               logger.warn(`Failed to create MR: ${error.message}`);
             }
           }
 
-          releaseStatus.markProcede(branchInfo.taskId, releaseBranch.branch, mrLink);
+          releaseStatus.markProcede(taskId, releaseBranch.branch, mrLink, stacked.map(dep => ({ ...dep, status: 'PROCEDE' })));
           unfinishedBranch = null;
-          logger.success(`${branchInfo.taskId} completed successfully (no cherry-pick — MR opened from ${branchInfo.branchName})`);
-          continue;
+          logger.success(`${taskId} completed successfully`);
+          return outcome('PROCEDE', releaseBranch.branch, mrLink);
         }
-
-        const cherryPickResult = await cherryPickCommits(branchInfo.branchName, branchInfo.taskId, config.git.stagingBranch, commits);
-        if (signal.interrupted) break;
-
-        if (!cherryPickResult.success) {
-          const conflictFiles = cherryPickResult.conflicts.flatMap(c => c.files);
-          // Conflict: do nothing further for this branch (no push, no MR) — just record it.
-          releaseStatus.markConflict(branchInfo.taskId, releaseBranch.branch, conflictFiles);
-          emptyBranches.push(createdBranch);
-          unfinishedBranch = null;
-          continue;
-        }
-
-        if (cherryPickResult.commitsCherryPicked === 0) {
-          // No real commits landed (either none were found tagged for this task, or they were
-          // all already applied / empty diffs) — nothing to push or open an MR for.
-          const reason = cherryPickResult.commitsAlreadyApplied > 0
-            ? `Changes already present on ${config.git.stagingBranch} — nothing to release`
-            : `No commits tagged [${branchInfo.taskId}] found on ${branchInfo.branchName}`;
-          releaseStatus.markSkipped(branchInfo.taskId, releaseBranch.branch, reason);
-          logger.warn(`${branchInfo.taskId}: ${reason}`);
-          emptyBranches.push(createdBranch);
-          unfinishedBranch = null;
-          continue;
-        }
-
-        // Create MR if configured
-        let mrLink = null;
-        if (config.release.autoCreateMR) {
-          try {
-            await pushBranch(releaseBranch.branch);
-            // Pushed: from here on the branch is kept even if interrupted
-            unfinishedBranch = null;
-            if (signal.interrupted) break;
-
-            if (!projectMembers) {
-              projectMembers = await gitlab.getProjectMembers(config);
-            }
-            const reviewers = await selectReviewer(projectMembers, config.release);
-            if (signal.interrupted) break;
-
-            const mr = await createMR(config, {
-              sourceBranch: releaseBranch.branch,
-              targetBranch: config.git.stagingBranch,
-              taskId: branchInfo.taskId,
-              description: branchInfo.description,
-              commits: cherryPickResult.commits,
-              reviewers,
-              members: projectMembers
-            });
-            mrLink = mr.url;
-          } catch (error) {
-            if (signal.interrupted) break;
-            logger.warn(`Failed to create MR: ${error.message}`);
-          }
-        }
-
-        releaseStatus.markProcede(branchInfo.taskId, releaseBranch.branch, mrLink);
-        unfinishedBranch = null;
-        logger.success(`${branchInfo.taskId} completed successfully`);
-
       } catch (error) {
         // Ctrl+C also kills the running git command, so its error is expected — just stop
-        if (signal.interrupted) break;
-        logger.error(`Failed to process ${branchInfo.taskId}: ${error.message}`);
-        const branchLabel = createdBranch || buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix);
-        releaseStatus.markNoProcede(branchInfo.taskId, branchLabel, [error.message]);
+        if (signal.interrupted) return outcome('INTERRUPTED');
+        logger.error(`Failed to process ${taskId}: ${error.message}`);
+        releaseStatus.markNoProcede(taskId, createdBranch || expectedBranch, [error.message]);
         // Errors before the push leave an unpushed branch behind (push failures are handled above
         // and keep the branch as PROCEDE), so it's safe to discard
         if (unfinishedBranch) {
           emptyBranches.push(unfinishedBranch);
           unfinishedBranch = null;
         }
+        return outcome('NO PROCEDE', createdBranch || expectedBranch);
       }
+    };
+
+    for (const branchInfo of branches) {
+      if (signal.interrupted) break;
+      logger.header(`Processing ${branchInfo.taskId}`);
+      await processTask(branchInfo);
     }
   }, () => restoreStartingPoint(
     startingPoint,
@@ -416,7 +527,7 @@ async function runRelease(options = {}) {
 
 // Resolves each { taskId, description? } to its real branch among `branchNames`; prompts when
 // several match. Tasks without a description (bare IDs from -b) get one derived from the branch name.
-async function resolveTasksToBranches(tasks, branchPrefix = {}, branchNames = [], source = 'local') {
+async function resolveTasksToBranches(tasks, branchPrefix = {}, branchNames = [], source = 'local', compare = null) {
   const branches = [];
 
   for (const task of tasks) {
@@ -430,12 +541,18 @@ async function resolveTasksToBranches(tasks, branchPrefix = {}, branchNames = []
       logger.info(`${taskId} -> ${branchName}`);
     } else if (matches.length > 1) {
       logger.warn(`Multiple branches match ${taskId}: ${matches.join(', ')}`);
+      // When one branch has every tagged commit of the others, releasing it can't leave work out
+      const { superset, notes = {} } = compare ? await compare(taskId, matches) : {};
+      if (superset) {
+        logger.info(`${taskId}: ${superset} contains all the tagged commits of the other branch(es); it's the default`);
+      }
       const { chosen } = await inquirer.prompt([
         {
           type: 'list',
           name: 'chosen',
           message: `Select the branch for ${taskId}:`,
-          choices: matches
+          choices: matches.map(name => ({ name: notes[name] ? `${name} — ${notes[name]}` : name, value: name })),
+          default: superset || undefined
         }
       ]);
       branchName = chosen;
@@ -534,7 +651,12 @@ async function selectTaskCommits(branchInfo, config, releaseStatus) {
   const { branchName, taskId } = branchInfo;
   const base = config.git.stagingBranch;
   const sourceOptions = { sourceRef: branchInfo.sourceRef };
-  const tagged = await getCommitsToCherryPick(branchName, taskId, base, sourceOptions);
+  const tagged = await getCommitsToCherryPick(branchName, taskId, base, {
+    ...sourceOptions,
+    // Recorded in the summary, not only logged: a task whose tagged commits include a merge
+    // would otherwise look complete when it isn't
+    onSkippedMerges: merges => releaseStatus.addNote(taskId, `${merges.length} tagged merge commit(s) were skipped — a merge can't be cherry-picked; its changes should already be covered by the task's own commits: ${merges.map(describeCommit).join('; ')}`)
+  });
   const loose = await findLooseTaskCommits(branchName, taskId, base, sourceOptions);
   let commits = tagged;
 
@@ -671,6 +793,26 @@ function attachExtraHashes(branches, commitsByTask) {
       branchInfo.extraHashes = [...new Set([...(branchInfo.extraHashes || []), ...hashes])];
     }
   }
+}
+
+// Adds `extra` commits (the user's picks among a task's dependencies) to `commits`, without
+// duplicates and in the order of the task's own history
+async function addCommits(branchInfo, commits, extra, stagingBranch) {
+  const present = new Set(commits.map(commit => commit.hash));
+  const added = extra.filter(commit => !present.has(commit.hash));
+  if (added.length === 0) return commits;
+  return orderCommitsByHistory(branchInfo.branchName, [...commits, ...added], stagingBranch, { sourceRef: branchInfo.sourceRef });
+}
+
+// --max-dependency-depth, else release.dependencyMaxDepth (default 3): how many levels of
+// unreleased dependencies a conflicting task may pull in
+function resolveMaxDependencyDepth(options, config) {
+  const raw = options.maxDependencyDepth !== undefined ? options.maxDependencyDepth : (config.release && config.release.dependencyMaxDepth);
+  const depth = raw === undefined || raw === null || raw === '' ? 3 : Number(raw);
+  if (!Number.isInteger(depth) || depth < 0 || depth > 10) {
+    throw new ConfigError(`--max-dependency-depth / release.dependencyMaxDepth must be an integer between 0 and 10 (got ${JSON.stringify(raw)})`);
+  }
+  return depth;
 }
 
 function describeCommit(commit) {

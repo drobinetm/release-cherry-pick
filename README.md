@@ -76,6 +76,10 @@ node src/index.js release --branches "PB-123[3f2a9c1,8d1e004],PB-124[a1b2c3d],PB
 
 # ...or with --commits (repeatable, one per task)
 node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e004
+
+# A task that builds on unreleased work: release that work first (--with-dependencies), or just
+# report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
+node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
 ```
 
 In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted, PowerShell turns `PB-123,PB-124` into an array and the npm `.ps1` shim passes it on as `PB-123 PB-124`.
@@ -85,6 +89,22 @@ In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted,
 A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+### When a task depends on unreleased work
+
+The tool picks the commits whose title starts with `[TASK-ID]`, so a task that builds on *other* work that isn't on `staging` yet — another task's commits, or untagged ones — conflicts even though nothing really clashes. When a cherry-pick conflicts, the files in conflict are looked up in the source branch: any other commit that touches them, isn't on `staging` and isn't already part of the release is grouped by task (title tag `[XX-123]`, or a task ID with a branch mentioned in the message) or put in an **untagged** bucket; a conflicting file that doesn't exist on `staging` at all is reported too. If nothing like that is found, it's a plain `CONFLICT`, exactly as before.
+
+Otherwise you get one question, and **nothing is released without a yes**:
+
+```
+PB-T1481 depends on: PB-T1480 (3 commits), plus 4 untagged commits (listed above). Analyze/release the dependencies first?
+```
+
+- **No** (or `--no-dependencies`): the task is skipped and reported as `BLOCKED (depends on …)`; nothing is pushed.
+- **Yes** (or `--with-dependencies`, which never prompts): each dependency goes through the normal flow (release branch, cherry-pick, push, MR) *first*, in order, recursively — a dependency may have its own — with cycle detection (a cycle ends with every task of it `BLOCKED` and a message naming it) and a maximum depth (`--max-dependency-depth <n>` or `release.dependencyMaxDepth`, default 3). Untagged commits are **never** included automatically: you pick them in a list (none by default) because they may be someone else's unreleased work; with `--with-dependencies` none are included, and the summary says so (use `--commits` for the ones you need). The ones you pick travel in the release of the dependency they follow in history, or in the task's own release when there is no dependency task.
+- **Stacking**: the task's release branch is created from its dependency's release branch (not from `staging`), and its MR targets that branch and lists the dependency MR link under *Depends on*. With `release.mrRemoveSourceBranch` on, GitLab retargets it to `staging` once the dependency's MR is merged. If a dependency conflicts or is blocked, the chain stops and no MR is created for its dependents. Remote branches are never deleted or force-pushed; only the local conflicted attempt is discarded before the retry.
+
+The summary shows `PROCEDE` / `CONFLICT` / `BLOCKED` per task, the dependency chain (`Stacked on` / `Blocked by`) with MR links, and — for tasks with several source branches — the prompt defaults to the branch that contains all the tagged commits of the others. Tagged **merge** commits, which can't be cherry-picked, are listed in the summary too.
 
 ### AGENTS.md and RPD.md
 
@@ -157,6 +177,7 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "defaultLabels": [],
     "mrSquash": true,
     "mrRemoveSourceBranch": true,
+    "dependencyMaxDepth": 3,
     "branches": []
   }
 }
@@ -200,7 +221,7 @@ GitLab authentication uses a personal access token stored in `gitlab.token` (or 
    ```bash
    find src -name "*.js" -exec node --check {} \;
    ```
-3. **Run the full release flow against the synthetic sandbox** — a throwaway local `origin` (bare repo) plus a clone with prepared branches covering each scenario (normal feature/hotfix, untagged commit that must not be picked, real conflict, already-applied change → `SKIPPED`, two branches with the same task ID, branch with no task ID, a local-only branch `PB-600`, a local branch `PB-610` that is behind origin, and `PB-700`, whose only commit has no task tag — release it with `--commits PB-700=<hash>`). Its config has `autoCreateMR: false`, so nothing is pushed and the GitLab API is never called:
+3. **Run the full release flow against the synthetic sandbox** — a throwaway local `origin` (bare repo) plus a clone with prepared branches covering each scenario (normal feature/hotfix, untagged commit that must not be picked, real conflict, already-applied change → `SKIPPED`, two branches with the same task ID, branch with no task ID, a local-only branch `PB-600`, a local branch `PB-610` that is behind origin, and `PB-700`, whose only commit has no task tag — release it with `--commits PB-700=<hash>`; `PB-810`, which builds on `PB-800` plus an untagged helper commit, and `PB-820`/`PB-830`, which need each other — try `-b PB-810`, `-b PB-810 --with-dependencies`, `-b PB-810 --no-dependencies` and `-b PB-820 --with-dependencies`). Its config has `autoCreateMR: false`, so nothing is pushed and the GitLab API is never called:
    ```bash
    npm run sandbox:create                                  # (re)creates it in $TMPDIR/release-cherry-pick-sandbox
    npm run sandbox:run -- -b "PB-100,hotfix/PB-I200-favicon,PB-300,PB-400,PB-500,feature/refactor"

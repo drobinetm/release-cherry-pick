@@ -24,6 +24,9 @@ program
     (value, previous) => previous.concat([value]),
     []
   )
+  .option('--with-dependencies', 'When a task conflicts because it builds on other unreleased work, release those dependencies first without asking (untagged commits are never included automatically)')
+  .option('--no-dependencies', 'When a task conflicts because it builds on other unreleased work, do not release the dependencies: report the task as BLOCKED')
+  .option('--max-dependency-depth <n>', 'How many levels of dependencies to follow (default: release.dependencyMaxDepth, 3)')
   .option('-l, --list-branches', 'Skip cherry-pick: create empty release branches from staging, open each MR from the source branch instead, and list the release branches created at the end')
   .action(async (options) => {
     try {

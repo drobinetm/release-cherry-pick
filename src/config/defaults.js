@@ -48,6 +48,8 @@ const defaultConfig = {
     defaultLabels: [],
     mrSquash: true,
     mrRemoveSourceBranch: true,
+    // How many levels of unreleased dependencies a conflicting task may pull in (see --with-dependencies)
+    dependencyMaxDepth: 3,
     branches: []
   }
 };

@@ -75,6 +75,28 @@ git push -q -u origin feature/PB-610-stale-local && git reset -q --hard HEAD~1
 git checkout -qb feature/PB-700-untagged staging
 echo "redirect fixed" > pb700.txt && commit "fix login redirect"
 git push -q -u origin feature/PB-700-untagged
+
+# PB-800 / PB-810: PB-810 builds on PB-800 (not on staging) and on an untagged helper commit, so it
+# conflicts alone; releasing it asks about the dependencies (try --with-dependencies / --no-dependencies)
+git checkout -qb feature/PB-800-base staging
+echo "base module" > module.txt && commit "[PB-800] add module"
+git push -q -u origin feature/PB-800-base
+git checkout -qb feature/PB-810-child staging
+echo "base module" > module.txt && commit "[PB-800] add module"
+echo "helper" >> module.txt && commit "tweak module helper"
+echo "child" >> module.txt && commit "[PB-810] use module"
+git push -q -u origin feature/PB-810-child
+
+# PB-820 / PB-830: each needs the other (a dependency cycle) -> both end BLOCKED
+git checkout -qb feature/PB-820-cycle-a staging
+echo "f" > cyc-f.txt && commit "[PB-820] add f"
+echo "g" > cyc-g.txt && echo "f2" >> cyc-f.txt && commit "[PB-830] add g, extend f"
+echo "g2" >> cyc-g.txt && commit "[PB-820] extend g"
+git push -q -u origin feature/PB-820-cycle-a
+git checkout -qb feature/PB-830-cycle-b staging
+echo "f" > cyc-f.txt && commit "[PB-820] add f"
+echo "g" > cyc-g.txt && echo "f2" >> cyc-f.txt && commit "[PB-830] add g, extend f"
+git push -q -u origin feature/PB-830-cycle-b
 git checkout -q staging
 
 # The tool keeps its config outside the project (see src/config/loader.js); the sandbox's copy goes

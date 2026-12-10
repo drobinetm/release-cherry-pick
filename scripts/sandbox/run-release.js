@@ -20,6 +20,9 @@ for (let i = 0; i < harness.rest.length; i++) {
   if (arg === '--local') options.local = true;
   else if (arg === '--remote') options.remote = true;
   else if (arg === '--commits') options.commits = [...(options.commits || []), harness.rest[++i]];
+  else if (arg === '--with-dependencies') options.withDependencies = true;
+  else if (arg === '--no-dependencies') options.dependencies = false;
+  else if (arg === '--max-dependency-depth') options.maxDependencyDepth = harness.rest[++i];
   else if (arg === '-b' || arg === '--branches') options.branches = harness.rest[++i];
   else if (arg === '-f' || arg === '--file') options.file = harness.rest[++i];
 }

@@ -86,7 +86,9 @@ function escapeRegex(string) {
 // can't be picked as a plain single-parent diff and must be left out with a warning. Callers that
 // only read the commit list for text (e.g. an MR description, when nothing is actually being
 // cherry-picked) pass `excludeMerges: false` so merge commits are neither dropped nor warned about.
-async function getCommitsToCherryPick(sourceBranch, taskId, baseBranch = null, { excludeMerges = true, sourceRef = `origin/${sourceBranch}` } = {}) {
+// `onSkippedMerges(commits)` is called with the tagged merge commits left out, so the caller can
+// record them in the release summary as well as in the log.
+async function getCommitsToCherryPick(sourceBranch, taskId, baseBranch = null, { excludeMerges = true, sourceRef = `origin/${sourceBranch}`, onSkippedMerges = null } = {}) {
   try {
     await git.fetch();
 
@@ -115,6 +117,9 @@ async function getCommitsToCherryPick(sourceBranch, taskId, baseBranch = null, {
       if (mergeMatches.length > 0) {
         const list = mergeMatches.map(c => `${c.hash.slice(0, 8)} ${c.message}`).join('; ');
         logger.warn(`${mergeMatches.length} merge commit(s) on ${sourceBranch} are tagged "[${taskId}] ..." but can't be cherry-picked directly (a merge needs "-m <parent>") — skipped: ${list}`);
+        if (onSkippedMerges) {
+          onSkippedMerges(mergeMatches.map(c => ({ hash: c.hash, message: c.message })));
+        }
       }
     }
 

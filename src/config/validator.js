@@ -65,6 +65,7 @@ function validateConfig(config, source = 'configuration') {
     expect(release.mrTitleFormat, 'release.mrTitleFormat', isNonEmptyString, 'a non-empty string');
     expect(release.mrSquash, 'release.mrSquash', isBoolean, 'true or false');
     expect(release.mrRemoveSourceBranch, 'release.mrRemoveSourceBranch', isBoolean, 'true or false');
+    expect(release.dependencyMaxDepth, 'release.dependencyMaxDepth', v => Number.isInteger(v) && v >= 0 && v <= 10, 'an integer between 0 and 10');
     expect(release.defaultReviewers, 'release.defaultReviewers', isStringArray, 'a list of GitLab usernames');
     expect(release.defaultAssignees, 'release.defaultAssignees', isStringArray, 'a list of GitLab usernames');
     expect(release.defaultLabels, 'release.defaultLabels', isStringArray, 'a list of GitLab label names');
