@@ -13,7 +13,8 @@ function generateSummary(releaseStatus, outputPath = null) {
       procede: summary.procede,
       noProcede: summary.noProcede,
       conflict: summary.conflict,
-      skipped: summary.skipped
+      skipped: summary.skipped,
+      blocked: summary.blocked
     },
     results: summary.results.map(r => ({
       taskId: r.taskId,
@@ -22,6 +23,7 @@ function generateSummary(releaseStatus, outputPath = null) {
       mrLink: r.mrLink,
       conflicts: r.conflicts,
       reason: r.reason,
+      dependsOn: r.dependsOn,
       notes: r.notes
     }))
   };
@@ -51,12 +53,13 @@ function generateMarkdownSummary(releaseStatus) {
   markdown += `| PROCEDE | ${summary.procede} |\n`;
   markdown += `| NO PROCEDE | ${summary.noProcede} |\n`;
   markdown += `| CONFLICT | ${summary.conflict} |\n`;
-  markdown += `| SKIPPED | ${summary.skipped} |\n\n`;
+  markdown += `| SKIPPED | ${summary.skipped} |\n`;
+  markdown += `| BLOCKED | ${summary.blocked} |\n\n`;
 
   markdown += `## Results\n\n`;
 
   for (const result of summary.results) {
-    const statusIcon = result.status === 'PROCEDE' ? '✅' : (result.status === 'CONFLICT' ? '⚠️' : (result.status === 'SKIPPED' ? 'ℹ️' : '❌'));
+    const statusIcon = { PROCEDE: '✅', CONFLICT: '⚠️', SKIPPED: 'ℹ️', BLOCKED: '⛔' }[result.status] || '❌';
     markdown += `### ${statusIcon} ${result.taskId}\n\n`;
     markdown += `- **Branch:** ${result.branch}\n`;
     markdown += `- **Status:** ${result.status}\n`;
@@ -65,12 +68,18 @@ function generateMarkdownSummary(releaseStatus) {
       markdown += `- **MR:** [View MR](${result.mrLink})\n`;
     }
 
+    for (const dep of result.dependsOn || []) {
+      const label = result.status === 'BLOCKED' ? 'Blocked by' : 'Stacked on';
+      const link = dep.mrLink ? `[MR](${dep.mrLink})` : (dep.branch ? `\`${dep.branch}\`` : '');
+      markdown += `- **${label}:** ${dep.taskId}${link ? ` — ${link}` : ''}${dep.status ? ` (${dep.status})` : ''}\n`;
+    }
+
     if (result.status === 'CONFLICT') {
       markdown += `- **Needs manual resolution by the user.**\n`;
       markdown += `- **Conflicting files:** ${result.conflicts.join(', ')}\n`;
     } else if (result.status === 'SKIPPED') {
       markdown += `- **${result.reason || 'Nothing to release — no action needed.'}**\n`;
-    } else if (result.status === 'NO PROCEDE' && result.reason) {
+    } else if ((result.status === 'NO PROCEDE' || result.status === 'BLOCKED') && result.reason) {
       markdown += `- **Reason:** ${result.reason}\n`;
     }
 

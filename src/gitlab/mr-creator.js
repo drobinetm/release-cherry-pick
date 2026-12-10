@@ -18,7 +18,15 @@ function buildFallbackDescription(taskId, description, commits) {
   return mrDescription;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null }) {
+// "Depends on" section appended to the MR description when the branch is stacked on the release
+// branches of other tasks (their MRs must be merged first)
+function buildDependenciesSection(dependencies = []) {
+  if (dependencies.length === 0) return '';
+  const lines = dependencies.map(dep => `- ${dep.taskId}: ${dep.mrLink || `branch \`${dep.branch}\` (no MR link)`}`);
+  return `\n\n### Depends on\n\nThis MR is stacked on the following release(s); merge them first:\n\n${lines.join('\n')}\n`;
+}
+
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [] }) {
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits);
 
@@ -27,6 +35,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
     title = aiResult.title;
     mrDescription = aiResult.description;
   }
+  mrDescription += buildDependenciesSection(dependencies);
 
   try {
     const result = await gitlab.createMergeRequest(config, {
@@ -51,6 +60,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
 
 module.exports = {
   createMR,
+  buildDependenciesSection,
   buildFallbackTitle,
   buildFallbackDescription
 };

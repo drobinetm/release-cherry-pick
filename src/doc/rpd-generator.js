@@ -39,7 +39,11 @@ function generateRpdBody(releaseStatus) {
   content += `|--------|-------|\n`;
   content += `| Total Branches | ${summary.total} |\n`;
   content += `| Successful (PROCEDE) | ${summary.procede} |\n`;
-  content += `| Failed (NO PROCEDE) | ${summary.noProcede} |\n\n`;
+  content += `| Failed (NO PROCEDE) | ${summary.noProcede} |\n`;
+  if (summary.blocked > 0) {
+    content += `| Blocked by dependencies | ${summary.blocked} |\n`;
+  }
+  content += `\n`;
 
   content += `## Release Details\n\n`;
 

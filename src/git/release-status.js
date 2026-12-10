@@ -2,6 +2,16 @@
 
 const logger = require('../utils/logger');
 
+const STATUS_ICONS = { PROCEDE: '✓', CONFLICT: '⚠', SKIPPED: '·', BLOCKED: '⛔' };
+
+// "depends on PB-T1480 (release/PB-T1480-x, MR: https://...)" for each dependency of a result
+function describeDependsOn(dependsOn = []) {
+  return dependsOn.map(dep => {
+    const details = [dep.branch, dep.mrLink ? `MR: ${dep.mrLink}` : null, dep.status].filter(Boolean).join(', ');
+    return details ? `${dep.taskId} (${details})` : dep.taskId;
+  }).join(', ');
+}
+
 class ReleaseStatus {
   constructor() {
     this.results = [];
@@ -21,8 +31,10 @@ class ReleaseStatus {
     this.results.push({
       taskId,
       branch,
-      status, // 'PROCEDE' | 'NO PROCEDE' | 'CONFLICT' | 'SKIPPED'
+      status, // 'PROCEDE' | 'NO PROCEDE' | 'CONFLICT' | 'SKIPPED' | 'BLOCKED'
       mrLink: details.mrLink || null,
+      // Tasks this one was stacked on (or, when BLOCKED, depends on): [{ taskId, branch, mrLink, status }]
+      dependsOn: details.dependsOn || [],
       conflicts: details.conflicts || [],
       reason: details.reason || null,
       notes: this.pendingNotes.get(taskId) || [],
@@ -31,8 +43,14 @@ class ReleaseStatus {
     this.pendingNotes.delete(taskId);
   }
 
-  markProcede(taskId, branch, mrLink = null) {
-    this.addResult(taskId, branch, 'PROCEDE', { mrLink });
+  markProcede(taskId, branch, mrLink = null, dependsOn = []) {
+    this.addResult(taskId, branch, 'PROCEDE', { mrLink, dependsOn });
+  }
+
+  // The task needs other unreleased work first and couldn't (or wasn't allowed to) release it:
+  // nothing was pushed for it. dependsOn: [{ taskId, branch?, mrLink?, status? }]
+  markBlocked(taskId, branch, dependsOn = [], reason = null) {
+    this.addResult(taskId, branch, 'BLOCKED', { dependsOn, reason });
   }
 
   // reasons: why the branch couldn't be processed (e.g. release branch already exists, git error)
@@ -68,6 +86,10 @@ class ReleaseStatus {
     return this.results.filter(r => r.status === 'SKIPPED').length;
   }
 
+  getBlockedCount() {
+    return this.results.filter(r => r.status === 'BLOCKED').length;
+  }
+
   // Release branches actually left behind by this run: only PROCEDE ones were pushed and kept —
   // CONFLICT/SKIPPED/NO PROCEDE branches are either never created or deleted again as empty
   // (see restoreStartingPoint in git/repo-state.js).
@@ -82,6 +104,7 @@ class ReleaseStatus {
       noProcede: this.getNoProcedeCount(),
       conflict: this.getConflictCount(),
       skipped: this.getSkippedCount(),
+      blocked: this.getBlockedCount(),
       results: this.results
     };
   }
@@ -93,18 +116,22 @@ class ReleaseStatus {
     console.log('─'.repeat(80));
 
     for (const result of this.results) {
-      const icon = result.status === 'PROCEDE' ? '✓' : (result.status === 'CONFLICT' ? '⚠' : (result.status === 'SKIPPED' ? '·' : '✖'));
+      const icon = STATUS_ICONS[result.status] || '✖';
       console.log(`${icon} [${result.taskId}] ${result.branch} — ${result.status}`);
 
       if (result.mrLink) {
         console.log(`  MR: ${result.mrLink}`);
       }
 
+      if (result.dependsOn.length > 0) {
+        console.log(`  ${result.status === 'BLOCKED' ? 'Blocked by' : 'Stacked on'}: ${describeDependsOn(result.dependsOn)}`);
+      }
+
       if (result.status === 'CONFLICT') {
         console.log(`  Needs manual resolution. Conflicting files: ${result.conflicts.join(', ')}`);
       } else if (result.status === 'SKIPPED') {
         console.log(`  ${result.reason || 'Nothing to release — no action needed.'}`);
-      } else if (result.status === 'NO PROCEDE' && result.reason) {
+      } else if ((result.status === 'NO PROCEDE' || result.status === 'BLOCKED') && result.reason) {
         console.log(`  Reason: ${result.reason}`);
       }
 
@@ -114,8 +141,9 @@ class ReleaseStatus {
     }
 
     console.log('─'.repeat(80));
-    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()} | SKIPPED: ${this.getSkippedCount()}`);
+    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()} | SKIPPED: ${this.getSkippedCount()} | BLOCKED: ${this.getBlockedCount()}`);
   }
 }
 
 module.exports = ReleaseStatus;
+module.exports.describeDependsOn = describeDependsOn;

@@ -40,7 +40,9 @@ async function assertStagingBranchExists(stagingBranch) {
   );
 }
 
-async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', branchPrefix = {}) {
+// `baseBranch` (a local release branch of a dependency) stacks the new release branch on top of it
+// instead of on staging: the task builds on work that isn't on staging yet.
+async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', branchPrefix = {}, { baseBranch = null } = {}) {
   const releaseBranchName = buildReleaseBranchName(sourceBranch, branchPrefix);
 
   logger.info(`Creating release branch: ${releaseBranchName}`);
@@ -78,16 +80,33 @@ async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', bran
       };
     }
 
-    // Checkout staging and create release branch
-    await git.checkout(stagingBranch);
-    await git.pull('origin', stagingBranch);
+    // Checkout staging (or the dependency's release branch) and create the release branch
+    if (baseBranch) {
+      await git.checkout(baseBranch);
+    } else {
+      await git.checkout(stagingBranch);
+      await git.pull('origin', stagingBranch);
+    }
     await git.checkoutLocalBranch(releaseBranchName);
 
-    logger.success(`Release branch ${releaseBranchName} created from ${stagingBranch}`);
+    logger.success(`Release branch ${releaseBranchName} created from ${baseBranch || stagingBranch}`);
 
     return { success: true, created: true, branch: releaseBranchName };
   } catch (error) {
     throw new GitError(`Failed to create release branch: ${error.message}`);
+  }
+}
+
+// Drops a local release branch this run just created (a conflicted attempt, before retrying it on
+// top of its dependencies): moves to `returnTo` first. Never touches remote branches.
+async function discardReleaseBranch(branchName, returnTo) {
+  try {
+    await git.checkout(returnTo);
+    await git.raw(['branch', '-D', branchName]);
+    logger.info(`Discarded local release branch ${branchName}`);
+    return true;
+  } catch (error) {
+    throw new GitError(`Failed to discard release branch ${branchName}: ${error.message}`);
   }
 }
 
@@ -123,6 +142,7 @@ async function pushBranch(branchName) {
 module.exports = {
   buildReleaseBranchName,
   assertStagingBranchExists,
+  discardReleaseBranch,
   createReleaseBranch,
   checkoutBranch,
   getLatestCommitHash,
