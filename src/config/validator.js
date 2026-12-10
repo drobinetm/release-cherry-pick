@@ -56,6 +56,7 @@ function validateConfig(config, source = 'configuration') {
     expect(ai.apiKey, 'ai.apiKey', isString, 'a string');
     expect(ai.model, 'ai.model', isString, 'a string');
     expect(ai.baseURL, 'ai.baseURL', isString, 'a string');
+    expect(ai.language, 'ai.language', isNonEmptyString, 'a non-empty string (e.g. "es" or "en")');
 
     expect(release.autoCreateMR, 'release.autoCreateMR', isBoolean, 'true or false');
     expect(release.mrTitleFormat, 'release.mrTitleFormat', isNonEmptyString, 'a non-empty string');

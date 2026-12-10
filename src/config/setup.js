@@ -373,6 +373,15 @@ async function setupWizard() {
       default: config.ai.enabled
     },
     {
+      type: 'input',
+      name: 'aiLanguage',
+      message: 'Language of the AI-generated MR title/description (e.g. es, en, pt-BR):',
+      when: (answers) => answers.aiEnabled,
+      default: config.ai.language || 'es',
+      filter: (value) => String(value || '').trim(),
+      validate: (value) => value !== '' || 'Enter a language code or name'
+    },
+    {
       type: 'confirm',
       name: 'autoCreateMR',
       message: 'Push release branches and create GitLab MRs automatically? (no = only prepare branches locally)',
@@ -427,14 +436,16 @@ async function setupWizard() {
           provider: aiSelection.provider,
           apiKey: aiSelection.apiKey || '',
           model: aiSelection.model,
-          baseURL: aiSelection.baseURL || ''
+          baseURL: aiSelection.baseURL || '',
+          language: answers.aiLanguage
         }
       : {
           enabled: false,
           provider: config.ai.provider || DEFAULT_PROVIDER,
           apiKey: config.ai.apiKey || '',
           model: config.ai.model || '',
-          baseURL: config.ai.baseURL || ''
+          baseURL: config.ai.baseURL || '',
+          language: config.ai.language || 'es'
         },
     release: {
       ...config.release,

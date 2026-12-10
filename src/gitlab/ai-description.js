@@ -9,18 +9,32 @@ const {
   resolveBaseURL
 } = require('../config/ai-providers');
 
-function buildPrompt(taskId, description, commitLines) {
-  return `Estás generando el título y la descripción de un merge request de GitLab para un cherry-pick de release.
-ID de tarea: ${taskId}
-Descripción de la tarea: ${description}
-Commits incluidos:
+const DEFAULT_LANGUAGE = 'es';
+
+// "es" -> "Spanish", "pt-BR" -> "Portuguese (Brazil)"; anything Intl can't resolve is used as typed
+// (e.g. "Spanish", "español"), so ai.language accepts a language code or a plain name.
+function languageName(language) {
+  const value = String(language || DEFAULT_LANGUAGE).trim() || DEFAULT_LANGUAGE;
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(value) || value;
+  } catch {
+    return value;
+  }
+}
+
+function buildPrompt(taskId, description, commitLines, language = DEFAULT_LANGUAGE) {
+  const lang = languageName(language);
+  return `You are writing the title and description of a GitLab merge request for a release cherry-pick.
+Task ID: ${taskId}
+Task description: ${description}
+Included commits:
 ${commitLines}
 
-Escribe todo el contenido en español, sin importar en qué idioma esté la descripción de la tarea o los mensajes de los commits:
-1. Un título de MR conciso, en español, máx. ~72 caracteres, que empiece con "[${taskId}] " seguido de un resumen breve.
-2. Una descripción de MR clara en Markdown, en español, que resuma el cambio y haga referencia a ${taskId}.
+Write all the content in ${lang}, regardless of the language of the task description or the commit messages:
+1. A concise MR title in ${lang}, at most ~72 characters, starting with "[${taskId}] " followed by a short summary.
+2. A clear MR description in Markdown, in ${lang}, summarizing the change and referencing ${taskId}.
 
-Devuelve SOLO JSON, sin fences de markdown, exactamente así: {"title": "...", "description": "..."}`;
+Return ONLY JSON, with no markdown fences, exactly like this: {"title": "...", "description": "..."}`;
 }
 
 async function generateWithAnthropic({ apiKey, model, prompt, baseURL }) {
@@ -37,9 +51,11 @@ async function generateWithAnthropic({ apiKey, model, prompt, baseURL }) {
   return textBlock.text.trim();
 }
 
+const GOOGLE_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
 async function generateWithGoogle({ apiKey, model, prompt }) {
   // The key goes in a header, never in the URL, where it would end up in proxy/access logs
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const url = `${GOOGLE_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
   const response = await globalThis.fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -130,7 +146,7 @@ async function generateMRTitleAndDescription(config, taskId, description, commit
   }
 
   const commitLines = commits.map((c) => `- ${c.hash}: ${c.message}`).join('\n') || '(no commit messages available)';
-  const prompt = buildPrompt(taskId, description, commitLines);
+  const prompt = buildPrompt(taskId, description, commitLines, config.ai.language);
 
   try {
     let rawText;
@@ -155,4 +171,10 @@ async function generateMRTitleAndDescription(config, taskId, description, commit
   }
 }
 
-module.exports = { generateMRTitleAndDescription };
+module.exports = {
+  generateMRTitleAndDescription,
+  buildPrompt,
+  languageName,
+  generateWithAnthropic,
+  generateWithGoogle
+};

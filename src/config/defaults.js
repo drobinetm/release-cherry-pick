@@ -24,7 +24,9 @@ const defaultConfig = {
     provider: '',
     apiKey: '',
     model: '',
-    baseURL: ''
+    baseURL: '',
+    // Language of the generated MR title/description: a code ("es", "en", "pt-BR") or a name
+    language: 'es'
   },
   release: {
     autoCreateMR: true,
