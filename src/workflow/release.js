@@ -18,8 +18,7 @@ const { selectReviewer } = require('../gitlab/reviewer-selector');
 const { createMR } = require('../gitlab/mr-creator');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
-const { generateAgentsMd } = require('../doc/agents-generator');
-const { generateRpdMd } = require('../doc/rpd-generator');
+const { offerDocs } = require('../doc/docs-flow');
 const { ConfigError, GitError } = require('../utils/errors');
 
 async function runRelease(options = {}) {
@@ -409,20 +408,8 @@ async function runRelease(options = {}) {
     logger.success(`Saved ${summaryPath}`);
   }
 
-  // Generate documentation
-  const { generateDocs } = await inquirer.prompt([
-    {
-      type: 'confirm',
-      name: 'generateDocs',
-      message: 'Generate AGENTS.md and RPD.md?',
-      default: true
-    }
-  ]);
-
-  if (generateDocs) {
-    await generateAgentsMd(process.cwd());
-    await generateRpdMd(process.cwd(), releaseStatus);
-  }
+  // AGENTS.md / RPD.md: generate the missing ones, update the tool-managed block of existing ones
+  await offerDocs({ cwd: process.cwd(), releaseStatus });
 
   logger.success('Release process completed');
 }

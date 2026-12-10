@@ -2,38 +2,36 @@
 
 const fs = require('fs');
 const path = require('path');
-const inquirer = require('inquirer');
 const logger = require('../utils/logger');
+const { wrapManaged, upsertManagedBlock } = require('./managed-block');
 
-async function generateRpdMd(projectPath, releaseStatus, forceOverwrite = false) {
+const TITLE = '# RPD - Release Process Document';
+
+// Creates RPD.md, or — if it already exists — replaces only the tool-managed block of it with this
+// run's data, keeping the rest of the file. The caller has already asked the user (see docs-flow.js).
+async function generateRpdMd(projectPath, releaseStatus) {
   const outputPath = path.join(projectPath, 'RPD.md');
+  const body = generateRpdBody(releaseStatus);
 
-  if (fs.existsSync(outputPath) && !forceOverwrite) {
-    const { overwrite } = await inquirer.prompt([
-      {
-        type: 'confirm',
-        name: 'overwrite',
-        message: 'RPD.md already exists. Overwrite?',
-        default: false
-      }
-    ]);
-
-    if (!overwrite) {
-      logger.info('Skipping RPD.md generation');
-      return false;
-    }
+  if (fs.existsSync(outputPath)) {
+    fs.writeFileSync(outputPath, upsertManagedBlock(fs.readFileSync(outputPath, 'utf8'), body), 'utf8');
+    logger.success('RPD.md updated successfully');
+    return 'updated';
   }
 
-  const content = generateRpdContent(releaseStatus);
-  fs.writeFileSync(outputPath, content, 'utf8');
+  fs.writeFileSync(outputPath, `${TITLE}\n\n${wrapManaged(body)}\n`, 'utf8');
   logger.success('RPD.md generated successfully');
-  return true;
+  return 'generated';
 }
 
 function generateRpdContent(releaseStatus) {
+  return `${TITLE}\n\n${generateRpdBody(releaseStatus)}`;
+}
+
+function generateRpdBody(releaseStatus) {
   const summary = releaseStatus.getSummary();
 
-  let content = `# RPD - Release Process Document\n\n`;
+  let content = '';
   content += `**Date:** ${new Date().toLocaleString('es-ES')}\n\n`;
 
   content += `## Summary\n\n`;
@@ -83,5 +81,6 @@ function generateRpdContent(releaseStatus) {
 
 module.exports = {
   generateRpdMd,
-  generateRpdContent
+  generateRpdContent,
+  generateRpdBody
 };

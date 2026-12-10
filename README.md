@@ -86,6 +86,18 @@ A bare task ID is resolved to its real branch (same as the file input); for a fu
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
 
+### AGENTS.md and RPD.md
+
+At the end of `release` you're asked once about the two documents, looking at the current directory (each file is checked on its own; the tool's file is `RPD.md`, the *Release Process Document*):
+
+| AGENTS.md / RPD.md | Question | Result |
+|---|---|---|
+| neither exists | `Generate AGENTS.md and RPD.md?` | both are created |
+| both exist | `Modify AGENTS.md and RPD.md?` (default no) | both are updated with this run's data |
+| only one exists | e.g. `Modify AGENTS.md and generate RPD.md?` | the missing one is created, the existing one updated |
+
+Existing files are never overwritten. The tool only owns the part between `<!-- release-cherry-pick:start -->` and `<!-- release-cherry-pick:end -->`: it's replaced in place on every run (running twice doesn't duplicate anything) and, in a file that doesn't have the markers yet, appended at the end — everything you wrote stays as it is. If the markers are unbalanced the file is left untouched and a warning explains why.
+
 ### Configure
 
 ```bash
@@ -170,13 +182,17 @@ GitLab authentication uses a personal access token stored in `gitlab.token` (or 
 
 ## Testing in development
 
-There's no automated test suite yet (`npm test` is a placeholder). To validate a change, first install the git hooks once per clone (the repo has no `prepare` script on purpose, so nothing hook-related ships in the published package):
+`npm test` runs the automated unit tests (`test/*.test.js`, the built-in `node:test` runner — no extra dependencies): the commit-tag regex, release-branch naming, config merge/validation and secret stripping, `-b`/`--commits` parsing, AI prompt/consent/key handling, and the AGENTS.md/RPD.md prompt flow. They never touch a real GitLab or repository. To validate a change end to end, first install the git hooks once per clone (the repo has no `prepare` script on purpose, so nothing hook-related ships in the published package):
 
    ```bash
    npm run setup                          # installs the Husky pre-commit hook (lint-staged → eslint --fix)
    ```
 
-1. **Run the smoke script**, which exercises branch parsing, config defaults, status tracking, and report/doc generation:
+1. **Run the unit tests and the smoke script**:
+   ```bash
+   npm test
+   ```
+   The smoke script exercises branch parsing, config defaults, status tracking, and report/doc generation:
    ```bash
    node test-e2e.js
    ```

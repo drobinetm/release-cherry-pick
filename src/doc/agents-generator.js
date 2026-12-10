@@ -2,38 +2,34 @@
 
 const fs = require('fs');
 const path = require('path');
-const inquirer = require('inquirer');
 const logger = require('../utils/logger');
+const { wrapManaged, upsertManagedBlock } = require('./managed-block');
 
-async function generateAgentsMd(projectPath, forceOverwrite = false) {
+const TITLE = '# AGENTS.md - Project Guidelines';
+
+// Creates AGENTS.md, or — if it already exists — refreshes only the tool-managed block of it,
+// keeping the rest of the file. The caller has already asked the user (see docs-flow.js).
+async function generateAgentsMd(projectPath) {
   const outputPath = path.join(projectPath, 'AGENTS.md');
+  const body = generateAgentsBody();
 
-  if (fs.existsSync(outputPath) && !forceOverwrite) {
-    const { overwrite } = await inquirer.prompt([
-      {
-        type: 'confirm',
-        name: 'overwrite',
-        message: 'AGENTS.md already exists. Overwrite?',
-        default: false
-      }
-    ]);
-
-    if (!overwrite) {
-      logger.info('Skipping AGENTS.md generation');
-      return false;
-    }
+  if (fs.existsSync(outputPath)) {
+    fs.writeFileSync(outputPath, upsertManagedBlock(fs.readFileSync(outputPath, 'utf8'), body), 'utf8');
+    logger.success('AGENTS.md updated successfully');
+    return 'updated';
   }
 
-  const content = generateAgentsContent();
-  fs.writeFileSync(outputPath, content, 'utf8');
+  fs.writeFileSync(outputPath, `${TITLE}\n\n${wrapManaged(body)}\n`, 'utf8');
   logger.success('AGENTS.md generated successfully');
-  return true;
+  return 'generated';
 }
 
 function generateAgentsContent() {
-  return `# AGENTS.md - Project Guidelines
+  return `${TITLE}\n\n${generateAgentsBody()}`;
+}
 
-## Project Overview
+function generateAgentsBody() {
+  return `## Project Overview
 
 This project uses release-cherry-pick CLI tool for automating release processes.
 
@@ -79,5 +75,6 @@ See \`src/config/defaults.js\` for default values.
 
 module.exports = {
   generateAgentsMd,
-  generateAgentsContent
+  generateAgentsContent,
+  generateAgentsBody
 };

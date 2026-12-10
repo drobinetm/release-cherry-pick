@@ -13,7 +13,7 @@ const program = createProgram();
 
 program
   .command('release')
-  .description('Start the release process')
+  .description('Start the release process (at the end it can generate or update AGENTS.md and RPD.md, keeping their existing content)')
   .option('-f, --file <path>', 'Path to branch list file')
   .option('-b, --branches <branches>', 'Comma-separated task IDs or branch names, each optionally followed by extra commit hashes in brackets, e.g. "PB-123[abc1234,def5678],PB-124"')
   .option('--local', 'Look up source branches locally first, falling back to origin (default unless git.branchSource is "remote")')
