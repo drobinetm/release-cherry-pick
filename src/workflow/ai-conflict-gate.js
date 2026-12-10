@@ -1,0 +1,47 @@
+'use strict';
+
+const inquirer = require('inquirer');
+const logger = require('../utils/logger');
+const { ConfigError } = require('../utils/errors');
+const { resolveAiSettings, completeText } = require('../ai/client');
+
+// A resolved file can be as large as the file itself, so the answer needs far more room than the
+// MR text does
+const CONFLICT_MAX_TOKENS = 16384;
+
+const QUESTION = 'Authorize the AI to fix the conflicts found on the branches?';
+
+async function askWithInquirer(message) {
+  const { aiResolve } = await inquirer.prompt([{ type: 'confirm', name: 'aiResolve', message, default: false }]);
+  return aiResolve;
+}
+
+// Whether the AI may try to resolve cherry-pick conflicts in this run. It needs ai.enabled with a
+// provider, model and key; then --ai-resolve authorizes it, --no-ai-resolve forbids it, and with
+// neither the user is asked, once, the first time a conflict needs it (default: no).
+//   { available, authorized(), complete(prompt), budget }
+async function createAiConflictGate({ options, config, ask = askWithInquirer }) {
+  const { settings, problem } = await resolveAiSettings(config);
+  const flag = options.aiResolve;
+
+  if (flag === true && !settings) {
+    throw new ConfigError(`--ai-resolve needs AI to be configured: ${problem}`);
+  }
+
+  let decision = flag === true ? true : (flag === false || !settings ? false : null);
+
+  return {
+    available: Boolean(settings) && flag !== false,
+    budget: { calls: 0 },
+    complete: (prompt) => completeText(settings, prompt, { maxTokens: CONFLICT_MAX_TOKENS }),
+    async authorized() {
+      if (decision === null) {
+        logger.warn(`The AI provider (${settings.providerId}) would receive the SOURCE CODE of the conflicted files (the release branch's version, the commit's version and the commit's changes), not just task and commit messages. Lock files and secrets are never sent.`);
+        decision = await ask(QUESTION);
+      }
+      return decision;
+    }
+  };
+}
+
+module.exports = { createAiConflictGate, QUESTION, CONFLICT_MAX_TOKENS };

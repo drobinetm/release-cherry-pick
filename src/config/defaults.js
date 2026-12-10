@@ -36,7 +36,11 @@ const defaultConfig = {
     language: 'es',
     // Provider the user has agreed to send task IDs/descriptions and commit messages to (see
     // ai-consent.js); asking again whenever the provider changes. Empty = not asked yet.
-    acknowledgedProvider: ''
+    acknowledgedProvider: '',
+    // Limits of the AI conflict resolution (--ai-resolve): files per commit, bytes per file, calls per run
+    maxConflictFiles: 15,
+    maxConflictFileBytes: 204800,
+    maxConflictCalls: 30
   },
   release: {
     autoCreateMR: true,
@@ -48,6 +52,9 @@ const defaultConfig = {
     defaultLabels: [],
     mrSquash: true,
     mrRemoveSourceBranch: true,
+    // Commands run for every file the AI resolved, before the cherry-pick continues: "php -l {file}"
+    // ({file} is replaced by the path; no shell, so no pipes). Empty = no check.
+    verifyCommands: [],
     // How many levels of unreleased dependencies a conflicting task may pull in (see --with-dependencies)
     dependencyMaxDepth: 3,
     branches: []

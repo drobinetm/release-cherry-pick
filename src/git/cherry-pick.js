@@ -8,7 +8,12 @@ const git = createGit();
 
 // Cherry-picks `commits` (in order) onto the current branch; when not given, the ones tagged
 // "[taskId]" on sourceBranch that aren't on baseBranch (see getCommitsToCherryPick).
-async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commitsToPick = null) {
+// `resolveConflict({ commit, commits, index, files })` is called, with the cherry-pick still in
+// progress, when a commit conflicts. It returns { resolved: true, files } after staging a complete
+// resolution (the commit is then continued and the series goes on), or anything else to leave the
+// conflict as it is: the cherry-pick is aborted, as it always was without the callback, and what it
+// returned is kept in the conflict entry (`resolution`).
+async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commitsToPick = null, { resolveConflict = null } = {}) {
   logger.info(`Cherry-picking from ${sourceBranch}`);
 
   try {
@@ -16,7 +21,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
 
     if (commits.length === 0) {
       logger.warn(`No commits tagged "[${taskId}]" found on ${sourceBranch} that aren't already on ${baseBranch || 'the base branch'}`);
-      return { success: true, commitsCherryPicked: 0, commitsAlreadyApplied: 0, conflicts: [], commits: [] };
+      return { success: true, commitsCherryPicked: 0, commitsAlreadyApplied: 0, conflicts: [], commits: [], aiResolved: [] };
     }
 
     logger.info(`Found ${commits.length} commits to cherry-pick`);
@@ -24,8 +29,9 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
     const conflicts = [];
     let pickedCount = 0;
     let emptyCount = 0;
+    const aiResolved = [];
 
-    for (const commit of commits) {
+    for (const [index, commit] of commits.entries()) {
       try {
         // simple-git has no dedicated cherryPick() method; use raw() for the actual git command.
         await git.raw(['cherry-pick', commit.hash]);
@@ -42,12 +48,28 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
           await git.raw(['cherry-pick', '--skip']);
           emptyCount++;
         } else if (error.message.includes('CONFLICT') || conflictedFiles.length > 0) {
+          logger.error(`Conflict detected in commit: ${commit.hash}`);
+
+          const resolution = resolveConflict ? await resolveConflict({ commit, commits, index, files: conflictedFiles }) : null;
+          if (resolution && resolution.resolved) {
+            const outcome = await finishResolvedCommit();
+            if (outcome === 'skipped') {
+              emptyCount++;
+              logger.warn(`Commit ${commit.hash.slice(0, 8)} became empty after the resolution — skipped`);
+            } else {
+              pickedCount++;
+              logger.success(`Resolved and cherry-picked: ${commit.message.substring(0, 50)}...`);
+            }
+            aiResolved.push({ commit: commit.hash, message: commit.message, files: resolution.files });
+            continue;
+          }
+
           conflicts.push({
             commit: commit.hash,
             message: commit.message,
-            files: conflictedFiles
+            files: conflictedFiles,
+            resolution: resolution || null
           });
-          logger.error(`Conflict detected in commit: ${commit.hash}`);
 
           // Abort the cherry-pick and stop touching this branch further
           await git.raw(['cherry-pick', '--abort']);
@@ -63,6 +85,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
       commitsCherryPicked: pickedCount,
       commitsAlreadyApplied: emptyCount,
       conflicts,
+      aiResolved,
       commits: conflicts.length === 0 ? commits : []
     };
   } catch (error) {
@@ -136,6 +159,18 @@ async function getCommitsToCherryPick(sourceBranch, taskId, baseBranch = null, {
   } catch (error) {
     throw new GitError(`Failed to get commits: ${error.message}`);
   }
+}
+
+// Completes a cherry-pick whose conflicts were resolved and staged. When the resolution leaves
+// nothing to commit (the commit's change was already there) git can't continue it: skip instead.
+async function finishResolvedCommit() {
+  const staged = (await git.raw(['diff', '--cached', '--name-only'])).trim();
+  if (staged === '') {
+    await git.raw(['cherry-pick', '--skip']);
+    return 'skipped';
+  }
+  await git.raw(['cherry-pick', '--continue']);
+  return 'picked';
 }
 
 // Title follows the convention for this task: "[TASK-ID] ..." (case-insensitive)

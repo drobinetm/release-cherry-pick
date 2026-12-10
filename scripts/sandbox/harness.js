@@ -9,6 +9,9 @@
 //                          <prefix>/node_modules/release-cherry-pick) — inquirer is resolved from it
 //   --answer name=value    force the answer of the prompt named `name` (repeatable); value is parsed
 //                          as JSON when possible, e.g. --answer autoCreateMR=true --answer 'x=["a"]'
+//   --fake-ai <file>       intercept the AI provider ("fakeai", an OpenAI-compatible endpoint) and the
+//                          models.dev catalog: each chat completion returns the next string of the JSON
+//                          array in <file>; every request body is appended to <file>.requests (JSON lines)
 //   --fake-gitlab          intercept fetch() calls to <host>/api/v4 (GET /user, project members, POST
 //                          merge_requests — which prints the request body and returns a fake URL), so
 //                          the real src/gitlab/client.js runs with no GitLab; sets a fake GITLAB_TOKEN
@@ -42,6 +45,7 @@ function parseArgs(argv) {
     if (arg === '--work') options.workDir = path.resolve(argv[++i]);
     else if (arg === '--tool') options.toolDir = path.resolve(argv[++i]);
     else if (arg === '--fake-gitlab') options.fakeGitlab = true;
+    else if (arg === '--fake-ai') options.fakeAi = path.resolve(argv[++i]);
     else if (arg === '--answer') {
       const [name, ...value] = argv[++i].split('=');
       const raw = value.join('=');
@@ -81,6 +85,32 @@ function installFakeGitlab() {
   };
 }
 
+const FAKE_AI_BASE = 'http://fake-ai.test/v1';
+
+function installFakeAi(file) {
+  const fs = require('fs');
+  const realFetch = globalThis.fetch;
+  const responses = JSON.parse(fs.readFileSync(file, 'utf8'));
+  let next = 0;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url);
+    const json = (status, body) => new globalThis.Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+    if (target === 'https://models.dev/api.json') {
+      return json(200, { fakeai: { id: 'fakeai', name: 'Fake AI', env: '', api: FAKE_AI_BASE, models: { 'fake-model': { id: 'fake-model', tool_call: true } } } });
+    }
+    if (target === `${FAKE_AI_BASE}/chat/completions`) {
+      fs.appendFileSync(`${file}.requests`, `${init.body}\n`);
+      if (next >= responses.length) {
+        return json(500, { error: 'fake-ai: no more canned responses' });
+      }
+      return json(200, { choices: [{ message: { content: responses[next++] }, finish_reason: 'stop' }] });
+    }
+    return realFetch(url, init);
+  };
+}
+
 function choiceValue(choice) {
   return typeof choice === 'string' ? choice : choice.value;
 }
@@ -97,6 +127,9 @@ function setup(argv, { confirmDefault }) {
 
   if (options.fakeGitlab) {
     installFakeGitlab();
+  }
+  if (options.fakeAi) {
+    installFakeAi(options.fakeAi);
   }
 
   // Resolved through the tool dir so --tool works for an installed copy too, where inquirer is

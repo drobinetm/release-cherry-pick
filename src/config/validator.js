@@ -58,6 +58,9 @@ function validateConfig(config, source = 'configuration') {
     expect(ai.apiKey, 'ai.apiKey', isString, 'a string');
     expect(ai.model, 'ai.model', isString, 'a string');
     expect(ai.baseURL, 'ai.baseURL', isString, 'a string');
+    for (const key of ['maxConflictFiles', 'maxConflictFileBytes', 'maxConflictCalls']) {
+      expect(ai[key], `ai.${key}`, v => Number.isInteger(v) && v >= 0, 'a non-negative integer');
+    }
     expect(ai.acknowledgedProvider, 'ai.acknowledgedProvider', isString, 'a string');
     expect(ai.language, 'ai.language', isNonEmptyString, 'a non-empty string (e.g. "es" or "en")');
 
@@ -65,6 +68,7 @@ function validateConfig(config, source = 'configuration') {
     expect(release.mrTitleFormat, 'release.mrTitleFormat', isNonEmptyString, 'a non-empty string');
     expect(release.mrSquash, 'release.mrSquash', isBoolean, 'true or false');
     expect(release.mrRemoveSourceBranch, 'release.mrRemoveSourceBranch', isBoolean, 'true or false');
+    expect(release.verifyCommands, 'release.verifyCommands', isStringArray, 'a list of commands, e.g. ["php -l {file}"]');
     expect(release.dependencyMaxDepth, 'release.dependencyMaxDepth', v => Number.isInteger(v) && v >= 0 && v <= 10, 'an integer between 0 and 10');
     expect(release.defaultReviewers, 'release.defaultReviewers', isStringArray, 'a list of GitLab usernames');
     expect(release.defaultAssignees, 'release.defaultAssignees', isStringArray, 'a list of GitLab usernames');

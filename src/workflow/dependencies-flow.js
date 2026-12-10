@@ -149,4 +149,19 @@ async function resolveDependencies({
   return { kind: 'accepted', tasks, own: own.map(toCommit), extraByTask };
 }
 
-module.exports = { resolveDependencies, prompts };
+// Would resolveDependencies find something to say about this conflict? (no prompts, no side
+// effects.) The AI conflict step uses it to leave the conflict to the dependency flow first.
+async function dependenciesExplainConflict({ branchInfo, commits, conflictFiles, depth, maxDepth, handled, seenUntagged, stagingBranch, isKnownTask, git }) {
+  if (depth >= maxDepth) return false;
+  const analysis = await analyzeConflictDependencies({
+    sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`,
+    stagingBranch,
+    taskId: branchInfo.taskId,
+    files: conflictFiles,
+    selectedHashes: commits.map(commit => commit.hash),
+    isKnownTask
+  }, git);
+  return analysis.tasks.some(task => !handled.has(task.taskId)) || analysis.untagged.some(commit => !seenUntagged.has(commit.hash));
+}
+
+module.exports = { resolveDependencies, dependenciesExplainConflict, prompts };

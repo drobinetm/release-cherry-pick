@@ -1,8 +1,13 @@
 'use strict';
 
 const logger = require('../utils/logger');
+const { listAiFiles } = require('../report/ai-report');
 
-const STATUS_ICONS = { PROCEDE: '✓', CONFLICT: '⚠', SKIPPED: '·', BLOCKED: '⛔' };
+const STATUS_ICONS = { PROCEDE: '✓', 'RESOLVED-BY-AI': '✎', CONFLICT: '⚠', SKIPPED: '·', BLOCKED: '⛔' };
+
+function statusLabel(result) {
+  return result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : result.status;
+}
 
 // "depends on PB-T1480 (release/PB-T1480-x, MR: https://...)" for each dependency of a result
 function describeDependsOn(dependsOn = []) {
@@ -31,12 +36,17 @@ class ReleaseStatus {
     this.results.push({
       taskId,
       branch,
-      status, // 'PROCEDE' | 'NO PROCEDE' | 'CONFLICT' | 'SKIPPED' | 'BLOCKED'
+      status, // 'PROCEDE' | 'RESOLVED-BY-AI' | 'NO PROCEDE' | 'CONFLICT' | 'SKIPPED' | 'BLOCKED'
       mrLink: details.mrLink || null,
       // Tasks this one was stacked on (or, when BLOCKED, depends on): [{ taskId, branch, mrLink, status }]
       dependsOn: details.dependsOn || [],
       conflicts: details.conflicts || [],
       reason: details.reason || null,
+      // CONFLICT the AI could not (or was not allowed to) settle: a person must decide
+      needsHuman: Boolean(details.needsHuman),
+      questions: details.questions || [],
+      // Commits whose conflicts were resolved on the release branch by the AI: [{ commit, message, files }]
+      aiResolved: details.aiResolved || [],
       notes: this.pendingNotes.get(taskId) || [],
       timestamp: new Date().toISOString()
     });
@@ -58,8 +68,14 @@ class ReleaseStatus {
     this.addResult(taskId, branch, 'NO PROCEDE', { reason: reasons.join('; ') || null });
   }
 
-  markConflict(taskId, branch, conflicts = []) {
-    this.addResult(taskId, branch, 'CONFLICT', { conflicts });
+  // details: { needsHuman, questions, reason } when the AI looked at the conflict (see conflict-resolution.js)
+  markConflict(taskId, branch, conflicts = [], details = {}) {
+    this.addResult(taskId, branch, 'CONFLICT', { conflicts, ...details });
+  }
+
+  // Released, but some conflicts were resolved by the AI: the MR is a Draft until someone reviews them
+  markResolvedByAi(taskId, branch, mrLink = null, dependsOn = [], aiResolved = []) {
+    this.addResult(taskId, branch, 'RESOLVED-BY-AI', { mrLink, dependsOn, aiResolved });
   }
 
   markSkipped(taskId, branch, reason = null) {
@@ -86,6 +102,10 @@ class ReleaseStatus {
     return this.results.filter(r => r.status === 'SKIPPED').length;
   }
 
+  getAiResolvedCount() {
+    return this.results.filter(r => r.status === 'RESOLVED-BY-AI').length;
+  }
+
   getBlockedCount() {
     return this.results.filter(r => r.status === 'BLOCKED').length;
   }
@@ -94,7 +114,7 @@ class ReleaseStatus {
   // CONFLICT/SKIPPED/NO PROCEDE branches are either never created or deleted again as empty
   // (see restoreStartingPoint in git/repo-state.js).
   getCreatedBranches() {
-    return this.results.filter(r => r.status === 'PROCEDE').map(r => r.branch);
+    return this.results.filter(r => r.status === 'PROCEDE' || r.status === 'RESOLVED-BY-AI').map(r => r.branch);
   }
 
   getSummary() {
@@ -105,6 +125,7 @@ class ReleaseStatus {
       conflict: this.getConflictCount(),
       skipped: this.getSkippedCount(),
       blocked: this.getBlockedCount(),
+      aiResolved: this.getAiResolvedCount(),
       results: this.results
     };
   }
@@ -117,7 +138,7 @@ class ReleaseStatus {
 
     for (const result of this.results) {
       const icon = STATUS_ICONS[result.status] || '✖';
-      console.log(`${icon} [${result.taskId}] ${result.branch} — ${result.status}`);
+      console.log(`${icon} [${result.taskId}] ${result.branch} — ${statusLabel(result)}`);
 
       if (result.mrLink) {
         console.log(`  MR: ${result.mrLink}`);
@@ -129,10 +150,21 @@ class ReleaseStatus {
 
       if (result.status === 'CONFLICT') {
         console.log(`  Needs manual resolution. Conflicting files: ${result.conflicts.join(', ')}`);
+        if (result.reason) {
+          console.log(`  AI: ${result.reason}`);
+        }
+        for (const question of result.questions) {
+          console.log(`  ? ${question}`);
+        }
       } else if (result.status === 'SKIPPED') {
         console.log(`  ${result.reason || 'Nothing to release — no action needed.'}`);
       } else if ((result.status === 'NO PROCEDE' || result.status === 'BLOCKED') && result.reason) {
         console.log(`  Reason: ${result.reason}`);
+      }
+
+      const aiFiles = listAiFiles(result.aiResolved);
+      if (aiFiles.length > 0) {
+        console.log(`  Files written by the AI (review them): ${aiFiles.join(', ')}`);
       }
 
       for (const note of result.notes) {
@@ -141,7 +173,7 @@ class ReleaseStatus {
     }
 
     console.log('─'.repeat(80));
-    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()} | SKIPPED: ${this.getSkippedCount()} | BLOCKED: ${this.getBlockedCount()}`);
+    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()} | SKIPPED: ${this.getSkippedCount()} | BLOCKED: ${this.getBlockedCount()} | RESOLVED-BY-AI: ${this.getAiResolvedCount()}`);
   }
 }
 

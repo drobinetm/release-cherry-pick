@@ -80,6 +80,9 @@ node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e
 # A task that builds on unreleased work: release that work first (--with-dependencies), or just
 # report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
 node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
+
+# Let the configured AI try to resolve cherry-pick conflicts (sends the conflicted files' source code)
+node src/index.js release --branches PB-123 --ai-resolve
 ```
 
 In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted, PowerShell turns `PB-123,PB-124` into an array and the npm `.ps1` shim passes it on as `PB-123 PB-124`.
@@ -105,6 +108,26 @@ PB-T1481 depends on: PB-T1480 (3 commits), plus 4 untagged commits (listed above
 - **Stacking**: the task's release branch is created from its dependency's release branch (not from `staging`), and its MR targets that branch and lists the dependency MR link under *Depends on*. With `release.mrRemoveSourceBranch` on, GitLab retargets it to `staging` once the dependency's MR is merged. If a dependency conflicts or is blocked, the chain stops and no MR is created for its dependents. Remote branches are never deleted or force-pushed; only the local conflicted attempt is discarded before the retry.
 
 The summary shows `PROCEDE` / `CONFLICT` / `BLOCKED` per task, the dependency chain (`Stacked on` / `Blocked by`) with MR links, and — for tasks with several source branches — the prompt defaults to the branch that contains all the tagged commits of the others. Tagged **merge** commits, which can't be cherry-picked, are listed in the summary too.
+
+### Resolving conflicts with AI (opt-in)
+
+By default a conflicting cherry-pick is aborted, its local release branch deleted and the task reported as `CONFLICT`. With AI configured (`ai.enabled`, provider, model and key) the tool can try to fix it instead. The first time a conflict needs it, once per run and *after* the dependency question above, you're asked:
+
+```
+Authorize the AI to fix the conflicts found on the branches?   (default: No)
+```
+
+**This sends the SOURCE CODE of the conflicted files** (the release branch's version, the commit's version and the commit's changes) to the AI provider, on top of what the AI notice already says; the question warns about it. `--ai-resolve` answers yes without asking (and fails early if AI isn't configured), `--no-ai-resolve` answers no; answering no keeps the behaviour above exactly.
+
+On yes the cherry-pick stays in progress and, for each unmerged file of the commit, the tool computes the input without any AI — the commit's delta, the file on the release branch, the file with markers, the commit's version, *missing symbols* (PHP classes the commit's added lines reference that exist neither on the release branch, by `composer.json` PSR-4 or a scan of the tree, nor in the commit) and *orphan hunks* (hunks whose preceding context isn't in the file on the release branch) — fills the validated prompt (`src/ai/conflict-prompt.js`) and calls the provider **once** per file (a provider error is retried once; an invalid answer never is). The answer is a JSON object, and it's applied only if **all** hold: `status` is `resolved` with `confidence` `high`; `file` is the conflicted path; the action is `write` (complete content, no conflict markers, same final newline and line endings as the release branch) or `drop` (documentation, specs and planning files only); and every `release.verifyCommands` entry passes for the file (for example `["php -l {file}"]`; no shell is used). Then the file is written and staged and, when the commit's files are all done, the cherry-pick continues.
+
+| The AI says / something fails | Result |
+|---|---|
+| `resolved`, accepted | the series continues; the task ends **RESOLVED-BY-AI** |
+| `needs_human`, malformed or non-JSON answer, low/medium confidence, markers in the content, a file outside the conflicted list, a failing verify command, a guardrail | cherry-pick aborted, branch deleted, **CONFLICT (needs human)** with the model's questions |
+| `needs_dependency`, or every hunk of a file is orphan (no AI call is made) | the missing symbols' files feed the dependency flow; if nothing can provide them: **BLOCKED**. Stubs are never invented |
+
+Guardrails (`ai.maxConflictFiles` 15 per commit, `ai.maxConflictFileBytes` 200 KB per file, `ai.maxConflictCalls` 30 per run): beyond them it's `needs_human`. Lock and generated files (`composer.lock`, `package-lock.json`, `pnpm-lock.yaml`, …) are never sent nor merged by hand: the release branch's version is kept and reported; `.env`/key files are never sent; files outside the conflicted list are never touched; the model's text is data, never executed. **Nothing is pushed until the whole series is resolved.** When the AI wrote anything, the MR is created as a **Draft** (`Draft:` title) with the label `ai-resolved` and an *AI conflict resolution* section in its description (per file: hunk decisions, what was kept from the release branch, what was carried from the commit, what was ignored, confidence); the same report goes to `release-summary.md`, and the console summary lists the files the AI wrote. Renamed trees ("snapshot apply") are not handled: the series simply fails and is reported.
 
 ### AGENTS.md and RPD.md
 
@@ -167,7 +190,10 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "model": "",
     "baseURL": "",
     "language": "es",
-    "acknowledgedProvider": ""
+    "acknowledgedProvider": "",
+    "maxConflictFiles": 15,
+    "maxConflictFileBytes": 204800,
+    "maxConflictCalls": 30
   },
   "release": {
     "autoCreateMR": true,
@@ -178,6 +204,7 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "mrSquash": true,
     "mrRemoveSourceBranch": true,
     "dependencyMaxDepth": 3,
+    "verifyCommands": [],
     "branches": []
   }
 }
@@ -213,6 +240,7 @@ GitLab authentication uses a personal access token stored in `gitlab.token` (or 
    ```bash
    npm test
    ```
+   The AI conflict tests use a mock provider (no network). With the validated conflict bundles at hand, point `RCP_CONFLICT_BUNDLES_DIR` at their folder (`bundleA2.txt`, `bundleB.txt`, `bundleC.txt`; they hold a private project's code, so they are not in the repo) and `RCP_CONFLICT_PROMPT_FILE` at the prompt file to also check the template against them. In the sandbox, `--fake-ai <file.json>` (a JSON array of canned answers) replaces the provider: `npm run sandbox:run -- -b PB-300 --ai-resolve --fake-ai answers.json`.
    The smoke script exercises branch parsing, config defaults, status tracking, and report/doc generation:
    ```bash
    node test-e2e.js

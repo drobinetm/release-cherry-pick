@@ -19,7 +19,11 @@ const { createMR } = require('../gitlab/mr-creator');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
 const { offerDocs } = require('../doc/docs-flow');
-const { resolveDependencies } = require('./dependencies-flow');
+const { resolveDependencies, dependenciesExplainConflict } = require('./dependencies-flow');
+const { createAiConflictGate } = require('./ai-conflict-gate');
+const { resolveCommitConflicts } = require('./conflict-resolution');
+const { createGit } = require('../git/instance');
+const { touchedByAi, listKeptOursFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
 const { ConfigError, GitError } = require('../utils/errors');
 
@@ -77,6 +81,8 @@ async function runRelease(options = {}) {
   config = await ensureAiSettings(config);
   // ...and make sure the user agreed to send task/commit data to that provider (asked once)
   config = await ensureAiConsent(config);
+  // May the AI try to resolve cherry-pick conflicts? (--ai-resolve / --no-ai-resolve, else asked once)
+  const aiGate = await createAiConflictGate({ options, config });
 
   // Preflight: make sure we have a valid GitLab token before doing any GitLab work
   if (config.release.autoCreateMR) {
@@ -238,6 +244,7 @@ async function runRelease(options = {}) {
   // --with-dependencies (release them) or --no-dependencies (report the task as BLOCKED)
   const dependencyMode = options.withDependencies ? 'yes' : (options.dependencies === false ? 'no' : 'ask');
   const maxDepth = resolveMaxDependencyDepth(options, config);
+  const git = createGit();
   const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
 
   // Cleanup (return to the starting branch, delete empty release branches) runs when the loop
@@ -343,24 +350,64 @@ async function runRelease(options = {}) {
             return outcome('PROCEDE', releaseBranch.branch, mrLink);
           }
 
-          const cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits);
+          // When a commit conflicts the cherry-pick is left in progress for this callback: the
+          // dependency flow gets the first say (other unreleased work may explain the conflict),
+          // then — only if the user authorized it — the AI tries to resolve the files
+          const resolveConflict = async ({ commits: picked, index, files }) => {
+            if (!aiGate.available || options.listBranches) return null;
+            const explained = await dependenciesExplainConflict({
+              branchInfo, commits, conflictFiles: files, depth, maxDepth, handled, seenUntagged, stagingBranch, isKnownTask, git
+            });
+            if (explained || !(await aiGate.authorized())) return null;
+            return resolveCommitConflicts({
+              git, cwd: process.cwd(), config, taskId, baseBranch: base || stagingBranch,
+              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget
+            });
+          };
+          const cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
           if (signal.interrupted) return outcome('INTERRUPTED');
 
           if (!cherryPickResult.success) {
             const conflictFiles = cherryPickResult.conflicts.flatMap(c => c.files);
+            // What the AI concluded about the commit that stopped the series, if it looked at it
+            const aiOutcome = cherryPickResult.conflicts.map(c => c.resolution).filter(Boolean).pop() || null;
 
-            // Is the conflict explained by other unreleased work? (never acts without a yes)
+            if (aiOutcome && aiOutcome.kind === 'needs_human') {
+              // The AI wouldn't guess: a person decides. Show what it asked, report CONFLICT.
+              logger.warn(`${taskId}: the AI could not resolve the conflict safely — ${aiOutcome.reason}`);
+              for (const question of aiOutcome.questions || []) {
+                logger.warn(`  ? ${question}`);
+              }
+              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles, {
+                needsHuman: true, questions: aiOutcome.questions || [], reason: aiOutcome.reason
+              });
+              emptyBranches.push(createdBranch);
+              unfinishedBranch = null;
+              return outcome('CONFLICT', releaseBranch.branch);
+            }
+
+            // Is the conflict explained by other unreleased work? (never acts without a yes). When
+            // the AI found missing prerequisites, the files that should provide them are searched too.
+            const missingFiles = aiOutcome && aiOutcome.kind === 'needs_dependency' ? (aiOutcome.missingFiles || []) : [];
             const resolution = await resolveDependencies({
-              branchInfo, commits, conflictFiles, depth, maxDepth, chain, handled, seenUntagged,
+              branchInfo, commits, conflictFiles: [...new Set([...conflictFiles, ...missingFiles])], depth, maxDepth, chain, handled, seenUntagged,
               mode: dependencyMode, stagingBranch, releaseStatus, isKnownTask
             });
             if (signal.interrupted) return outcome('INTERRUPTED');
 
             if (resolution.kind === 'none') {
-              // Plain conflict: do nothing further for this branch (no push, no MR) — just record it.
-              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles);
               emptyBranches.push(createdBranch);
               unfinishedBranch = null;
+              if (aiOutcome && aiOutcome.kind === 'needs_dependency') {
+                // Depends on work that isn't on the release branch and can't be found: never stub it
+                const symbols = (aiOutcome.missingSymbols || []).join(', ');
+                const reason = `${aiOutcome.reason}${symbols ? `; missing: ${symbols}` : ''}`;
+                logger.warn(`${taskId} is blocked: ${reason}`);
+                releaseStatus.markBlocked(taskId, releaseBranch.branch, [], reason);
+                return outcome('BLOCKED', releaseBranch.branch);
+              }
+              // Plain conflict: do nothing further for this branch (no push, no MR) — just record it.
+              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles);
               return outcome('CONFLICT', releaseBranch.branch);
             }
 
@@ -390,7 +437,7 @@ async function runRelease(options = {}) {
               if (signal.interrupted) return outcome('INTERRUPTED');
               handled.add(dependencyId);
 
-              if (dependencyResult.status === 'PROCEDE') {
+              if (dependencyResult.status === 'PROCEDE' || dependencyResult.status === 'RESOLVED-BY-AI') {
                 stacked.push({ taskId: dependencyId, branch: dependencyResult.branch, mrLink: dependencyResult.mrLink });
                 base = dependencyResult.branch;
               } else if (dependencyResult.status !== 'SKIPPED') {
@@ -446,7 +493,8 @@ async function runRelease(options = {}) {
                 commits: cherryPickResult.commits,
                 reviewers,
                 members: projectMembers,
-                dependencies: stacked
+                dependencies: stacked,
+                aiResolved: cherryPickResult.aiResolved
               });
               mrLink = mr.url;
             } catch (error) {
@@ -455,8 +503,19 @@ async function runRelease(options = {}) {
             }
           }
 
-          releaseStatus.markProcede(taskId, releaseBranch.branch, mrLink, stacked.map(dep => ({ ...dep, status: 'PROCEDE' })));
+          const dependsOn = stacked.map(dep => ({ ...dep, status: 'PROCEDE' }));
+          const keptOurs = listKeptOursFiles(cherryPickResult.aiResolved);
+          if (keptOurs.length > 0) {
+            releaseStatus.addNote(taskId, `Lock/generated file(s) conflicted and the release branch's version was kept (regenerate them if needed): ${keptOurs.join(', ')}`);
+          }
           unfinishedBranch = null;
+          if (touchedByAi(cherryPickResult.aiResolved)) {
+            // Settled by the AI: delivered as a Draft MR (see createMR) and reported as such
+            releaseStatus.markResolvedByAi(taskId, releaseBranch.branch, mrLink, dependsOn, cherryPickResult.aiResolved);
+            logger.success(`${taskId} completed, with conflicts resolved by the AI: review the files it wrote`);
+            return outcome('RESOLVED-BY-AI', releaseBranch.branch, mrLink);
+          }
+          releaseStatus.markProcede(taskId, releaseBranch.branch, mrLink, dependsOn);
           logger.success(`${taskId} completed successfully`);
           return outcome('PROCEDE', releaseBranch.branch, mrLink);
         }

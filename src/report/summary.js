@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const logger = require('../utils/logger');
+const { listAiFiles, buildAiReportSection } = require('./ai-report');
 
 function generateSummary(releaseStatus, outputPath = null) {
   const summary = releaseStatus.getSummary();
@@ -14,7 +15,8 @@ function generateSummary(releaseStatus, outputPath = null) {
       noProcede: summary.noProcede,
       conflict: summary.conflict,
       skipped: summary.skipped,
-      blocked: summary.blocked
+      blocked: summary.blocked,
+      aiResolved: summary.aiResolved
     },
     results: summary.results.map(r => ({
       taskId: r.taskId,
@@ -24,6 +26,9 @@ function generateSummary(releaseStatus, outputPath = null) {
       conflicts: r.conflicts,
       reason: r.reason,
       dependsOn: r.dependsOn,
+      needsHuman: r.needsHuman,
+      questions: r.questions,
+      aiResolved: r.aiResolved,
       notes: r.notes
     }))
   };
@@ -54,15 +59,16 @@ function generateMarkdownSummary(releaseStatus) {
   markdown += `| NO PROCEDE | ${summary.noProcede} |\n`;
   markdown += `| CONFLICT | ${summary.conflict} |\n`;
   markdown += `| SKIPPED | ${summary.skipped} |\n`;
-  markdown += `| BLOCKED | ${summary.blocked} |\n\n`;
+  markdown += `| BLOCKED | ${summary.blocked} |\n`;
+  markdown += `| RESOLVED-BY-AI | ${summary.aiResolved} |\n\n`;
 
   markdown += `## Results\n\n`;
 
   for (const result of summary.results) {
-    const statusIcon = { PROCEDE: '✅', CONFLICT: '⚠️', SKIPPED: 'ℹ️', BLOCKED: '⛔' }[result.status] || '❌';
+    const statusIcon = { PROCEDE: '✅', 'RESOLVED-BY-AI': '🤖', CONFLICT: '⚠️', SKIPPED: 'ℹ️', BLOCKED: '⛔' }[result.status] || '❌';
     markdown += `### ${statusIcon} ${result.taskId}\n\n`;
     markdown += `- **Branch:** ${result.branch}\n`;
-    markdown += `- **Status:** ${result.status}\n`;
+    markdown += `- **Status:** ${result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : result.status}\n`;
 
     if (result.mrLink) {
       markdown += `- **MR:** [View MR](${result.mrLink})\n`;
@@ -77,10 +83,21 @@ function generateMarkdownSummary(releaseStatus) {
     if (result.status === 'CONFLICT') {
       markdown += `- **Needs manual resolution by the user.**\n`;
       markdown += `- **Conflicting files:** ${result.conflicts.join(', ')}\n`;
+      if (result.reason) {
+        markdown += `- **AI:** ${result.reason}\n`;
+      }
+      for (const question of result.questions || []) {
+        markdown += `- **Question for you:** ${question}\n`;
+      }
     } else if (result.status === 'SKIPPED') {
       markdown += `- **${result.reason || 'Nothing to release — no action needed.'}**\n`;
     } else if ((result.status === 'NO PROCEDE' || result.status === 'BLOCKED') && result.reason) {
       markdown += `- **Reason:** ${result.reason}\n`;
+    }
+
+    const aiFiles = listAiFiles(result.aiResolved);
+    if (aiFiles.length > 0) {
+      markdown += `- **Files written by the AI (review them):** ${aiFiles.join(', ')}\n`;
     }
 
     for (const note of result.notes || []) {
@@ -88,6 +105,7 @@ function generateMarkdownSummary(releaseStatus) {
     }
 
     markdown += `\n`;
+    markdown += buildAiReportSection(result.aiResolved, '####') ? `${buildAiReportSection(result.aiResolved, '####')}\n` : '';
   }
 
   return markdown;

@@ -4,6 +4,7 @@ const logger = require('../utils/logger');
 const { GitLabError } = require('../utils/errors');
 const gitlab = require('./client');
 const { generateMRTitleAndDescription } = require('./ai-description');
+const { AI_LABEL, touchedByAi, buildAiReportSection } = require('../report/ai-report');
 
 function buildFallbackTitle(config, taskId, description) {
   const format = (config.release && config.release.mrTitleFormat) || '[{taskId}] {description}';
@@ -26,7 +27,7 @@ function buildDependenciesSection(dependencies = []) {
   return `\n\n### Depends on\n\nThis MR is stacked on the following release(s); merge them first:\n\n${lines.join('\n')}\n`;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [] }) {
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [] }) {
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits);
 
@@ -37,6 +38,14 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
   }
   mrDescription += buildDependenciesSection(dependencies);
 
+  // Conflicts settled by the AI: a person must review them before this can merge, so the MR is a
+  // Draft, labelled, and says what the model decided file by file
+  const aiTouched = touchedByAi(aiResolved);
+  if (aiTouched) {
+    title = `Draft: ${title.replace(/^\s*(draft:|\[draft\])\s*/i, '')}`;
+  }
+  mrDescription += aiResolved.length > 0 ? `\n\n${buildAiReportSection(aiResolved)}` : '';
+
   try {
     const result = await gitlab.createMergeRequest(config, {
       sourceBranch,
@@ -45,7 +54,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
       description: mrDescription,
       reviewers,
       assignees: config.release.defaultAssignees || [],
-      labels: config.release.defaultLabels || [],
+      labels: aiTouched ? [...new Set([...(config.release.defaultLabels || []), AI_LABEL])] : (config.release.defaultLabels || []),
       squash: config.release.mrSquash !== false,
       removeSourceBranch: config.release.mrRemoveSourceBranch !== false,
       members

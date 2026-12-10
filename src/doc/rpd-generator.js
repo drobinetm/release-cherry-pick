@@ -40,6 +40,9 @@ function generateRpdBody(releaseStatus) {
   content += `| Total Branches | ${summary.total} |\n`;
   content += `| Successful (PROCEDE) | ${summary.procede} |\n`;
   content += `| Failed (NO PROCEDE) | ${summary.noProcede} |\n`;
+  if (summary.aiResolved > 0) {
+    content += `| Resolved by AI (Draft MRs) | ${summary.aiResolved} |\n`;
+  }
   if (summary.blocked > 0) {
     content += `| Blocked by dependencies | ${summary.blocked} |\n`;
   }
