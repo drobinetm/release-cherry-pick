@@ -6,6 +6,7 @@ const inquirer = require('inquirer');
 const logger = require('../utils/logger');
 const { loadConfig, saveConfig } = require('../config/loader');
 const { setupWizard, ensureAiSettings } = require('../config/setup');
+const { ensureAiConsent } = require('../config/ai-consent');
 const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash, extractTaskIdFromBranch, describeBranch, isTaskId } = require('../git/branch-parser');
 const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, resolveBranchNameForTaskId } = require('../git/branch-selector');
 const { buildReleaseBranchName, createReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
@@ -70,6 +71,8 @@ async function runRelease(options = {}) {
 
   // Feature 1: if AI is enabled but provider/model were never saved, ask now and persist
   config = await ensureAiSettings(config);
+  // ...and make sure the user agreed to send task/commit data to that provider (asked once)
+  config = await ensureAiConsent(config);
 
   // Preflight: make sure we have a valid GitLab token before doing any GitLab work
   if (config.release.autoCreateMR) {

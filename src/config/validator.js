@@ -21,14 +21,16 @@ function validateConfig(config, source = 'configuration') {
   const isBoolean = v => typeof v === 'boolean';
   const isStringArray = v => Array.isArray(v) && v.every(isNonEmptyString);
 
-  for (const section of ['git', 'gitlab', 'ai', 'release']) {
+  for (const section of ['git', 'gitlab', 'ai', 'release', 'security']) {
     if (!isPlainObject(config[section])) {
       errors.push(`${section} must be an object`);
     }
   }
 
   if (errors.length === 0) {
-    const { git, gitlab, ai, release } = config;
+    const { git, gitlab, ai, release, security } = config;
+
+    expect(security.persistSecrets, 'security.persistSecrets', isBoolean, 'true or false');
 
     expect(git.stagingBranch, 'git.stagingBranch', isNonEmptyString, 'a non-empty string');
     expect(git.branchSource, 'git.branchSource', v => v === 'local' || v === 'remote', '"local" or "remote"');
@@ -56,6 +58,7 @@ function validateConfig(config, source = 'configuration') {
     expect(ai.apiKey, 'ai.apiKey', isString, 'a string');
     expect(ai.model, 'ai.model', isString, 'a string');
     expect(ai.baseURL, 'ai.baseURL', isString, 'a string');
+    expect(ai.acknowledgedProvider, 'ai.acknowledgedProvider', isString, 'a string');
     expect(ai.language, 'ai.language', isNonEmptyString, 'a non-empty string (e.g. "es" or "en")');
 
     expect(release.autoCreateMR, 'release.autoCreateMR', isBoolean, 'true or false');

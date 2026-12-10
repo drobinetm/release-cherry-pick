@@ -108,13 +108,30 @@ function loadConfig({ validate = true } = {}) {
   return config;
 }
 
+function shouldPersistSecrets(config) {
+  return !config || !config.security || config.security.persistSecrets !== false;
+}
+
+// Copy of the config safe to write to disk: with security.persistSecrets=false the GitLab token and
+// the AI API key are blanked (the in-memory config keeps them for the current run).
+function withoutSecrets(config) {
+  if (shouldPersistSecrets(config)) {
+    return config;
+  }
+  const copy = JSON.parse(JSON.stringify(config));
+  if (isPlainObject(copy.gitlab)) copy.gitlab.token = '';
+  if (isPlainObject(copy.ai)) copy.ai.apiKey = '';
+  return copy;
+}
+
 function saveConfig(config) {
   const configPath = getConfigPath();
+  const toWrite = withoutSecrets(config);
 
   try {
     // Owner-only permissions (applied on Linux/macOS; on Windows the home folder is already private)
     fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(configPath, JSON.stringify(toWrite, null, 2), { encoding: 'utf8', mode: 0o600 });
     return true;
   } catch (error) {
     throw new ConfigError(`Error saving config file ${configPath}: ${error.message}`);
@@ -131,5 +148,7 @@ module.exports = {
   configExists,
   getConfigPath,
   getConfigDir,
-  mergeWithDefaults
+  mergeWithDefaults,
+  shouldPersistSecrets,
+  withoutSecrets
 };

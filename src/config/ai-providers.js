@@ -3,6 +3,7 @@
 const logger = require('../utils/logger');
 
 const DEFAULT_PROVIDER = 'anthropic';
+const GENERIC_API_KEY_ENV = 'RELEASE_CHERRY_PICK_AI_KEY';
 const MODELS_DEV_URL = 'https://models.dev/api.json';
 const CATALOG_TIMEOUT_MS = 8000;
 const LIVE_TIMEOUT_MS = 10000;
@@ -179,6 +180,8 @@ function resolveApiKey(config, providerId, providerEntry) {
   if (config && config.ai && config.ai.apiKey) {
     return config.ai.apiKey;
   }
+  // Provider-agnostic override, so the key never has to be written to the config file
+  if (process.env[GENERIC_API_KEY_ENV]) return process.env[GENERIC_API_KEY_ENV];
   const envValue = findEnvValue(getEnvKeyNames(providerEntry));
   if (envValue) return envValue;
   // Legacy single-key configs from earlier releases
@@ -271,6 +274,7 @@ async function listModelsForProvider(providerId, provider, apiKey, baseURL) {
 
 module.exports = {
   DEFAULT_PROVIDER,
+  GENERIC_API_KEY_ENV,
   KNOWN_BASE_URLS,
   FALLBACK_CATALOG,
   loadProviderCatalog,

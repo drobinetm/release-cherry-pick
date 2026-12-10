@@ -18,6 +18,7 @@ const {
   resolveBaseURL,
   listModelsForProvider
 } = require('./ai-providers');
+const { needsAiConsent, requestAiConsent, DISABLE } = require('./ai-consent');
 
 const CUSTOM_MODEL_CHOICE = '__custom_model__';
 const BACK_CHOICE = '__back__';
@@ -190,6 +191,9 @@ async function promptAiProviderAndModel(config) {
     }
 
     const baseURL = resolveBaseURL(aiProvider, provider, config);
+    // A key that comes from the environment is used to list models but never copied into the
+    // config: it's read from the env var again at release time
+    const persistedKey = envValue ? '' : apiKey;
 
     if (apiKey || baseURL) {
       logger.info(`Connecting to ${provider.name || aiProvider} to list models...`);
@@ -242,7 +246,7 @@ async function promptAiProviderAndModel(config) {
       return {
         provider: aiProvider,
         model: savedModel,
-        apiKey,
+        apiKey: persistedKey,
         baseURL: baseURL || ''
       };
     }
@@ -267,7 +271,7 @@ async function promptAiProviderAndModel(config) {
     return {
       provider: aiProvider,
       model,
-      apiKey,
+      apiKey: persistedKey,
       baseURL: baseURL || ''
     };
   }
@@ -311,6 +315,9 @@ async function setupWizard() {
   }
   if (!config.ai || typeof config.ai !== 'object') {
     config.ai = getDefaultConfig().ai;
+  }
+  if (!config.security || typeof config.security !== 'object') {
+    config.security = getDefaultConfig().security;
   }
 
   const { stagingBranch } = await inquirer.prompt([
@@ -357,6 +364,12 @@ async function setupWizard() {
       filter: (value) => gitlab.normalizeGitlabHost(value)
     },
     {
+      type: 'confirm',
+      name: 'persistSecrets',
+      message: 'Save the GitLab token and AI API key in the config file? (no = keep them out of it and use the GITLAB_TOKEN / provider API-key / RELEASE_CHERRY_PICK_AI_KEY env vars; a token typed below is then used only during this setup)',
+      default: config.security.persistSecrets !== false
+    },
+    {
       type: 'password',
       name: 'gitlabToken',
       message: 'GitLab personal access token, scope "api" (leave blank to keep current / use GITLAB_TOKEN env):',
@@ -369,7 +382,7 @@ async function setupWizard() {
     {
       type: 'confirm',
       name: 'aiEnabled',
-      message: 'Enable AI for MR titles/descriptions?',
+      message: 'Enable AI for MR titles/descriptions? (sends the task ID/description and commit messages to the AI provider you pick)',
       default: config.ai.enabled
     },
     {
@@ -413,8 +426,20 @@ async function setupWizard() {
   const answers = await inquirer.prompt(questions);
 
   let aiSelection = null;
-  if (answers.aiEnabled) {
+  let aiEnabled = answers.aiEnabled;
+  let acknowledgedProvider = config.ai.acknowledgedProvider || '';
+  if (aiEnabled) {
     aiSelection = await promptAiProviderAndModel(config);
+    // Disclosure: name the provider and get an explicit yes before anything is ever sent to it
+    const candidate = { enabled: true, provider: aiSelection.provider, baseURL: aiSelection.baseURL, acknowledgedProvider };
+    if (needsAiConsent(candidate)) {
+      if (await requestAiConsent(candidate) === DISABLE) {
+        aiEnabled = false;
+        logger.info('AI turned off');
+      } else {
+        acknowledgedProvider = String(aiSelection.provider).toLowerCase();
+      }
+    }
   }
 
   const newConfig = {
@@ -430,14 +455,16 @@ async function setupWizard() {
       host: answers.gitlabHost,
       token: answers.gitlabToken || (config.gitlab.token || '')
     },
-    ai: answers.aiEnabled && aiSelection
+    security: { persistSecrets: answers.persistSecrets },
+    ai: aiEnabled && aiSelection
       ? {
           enabled: true,
           provider: aiSelection.provider,
           apiKey: aiSelection.apiKey || '',
           model: aiSelection.model,
           baseURL: aiSelection.baseURL || '',
-          language: answers.aiLanguage
+          language: answers.aiLanguage,
+          acknowledgedProvider
         }
       : {
           enabled: false,
@@ -445,7 +472,8 @@ async function setupWizard() {
           apiKey: config.ai.apiKey || '',
           model: config.ai.model || '',
           baseURL: config.ai.baseURL || '',
-          language: config.ai.language || 'es'
+          language: config.ai.language || 'es',
+          acknowledgedProvider
         },
     release: {
       ...config.release,

@@ -4,7 +4,7 @@ const inquirer = require('inquirer');
 const { createGit } = require('../git/instance');
 const logger = require('../utils/logger');
 const { GitLabError } = require('../utils/errors');
-const { saveConfig } = require('../config/loader');
+const { saveConfig, shouldPersistSecrets } = require('../config/loader');
 const { parseRemoteUrl } = require('../git/remote-url');
 
 const git = createGit();
@@ -200,7 +200,9 @@ async function ensureAuthenticated(config) {
     }
     config.gitlab.token = token;
     saveConfig(config);
-    logger.success('GitLab token saved to configuration');
+    logger.success(shouldPersistSecrets(config)
+      ? 'GitLab token saved to configuration'
+      : 'GitLab token kept for this run only (security.persistSecrets is false; set GITLAB_TOKEN to avoid this prompt)');
   }
 
   const status = await checkAuthStatus(config);

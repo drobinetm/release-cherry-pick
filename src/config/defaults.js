@@ -16,6 +16,13 @@ const defaultConfig = {
     host: '',
     token: ''
   },
+  // persistSecrets=false keeps gitlab.token and ai.apiKey out of the config file (they're still used
+  // for the current run when typed in, but saved copies are blanked): use GITLAB_TOKEN and the
+  // provider's API-key env var (or RELEASE_CHERRY_PICK_AI_KEY) instead. Defaults to true so
+  // existing config files keep working unchanged.
+  security: {
+    persistSecrets: true
+  },
   ai: {
     enabled: true,
     // Left empty on purpose: when AI is enabled and no provider/model is saved, ensureAiSettings
@@ -26,7 +33,10 @@ const defaultConfig = {
     model: '',
     baseURL: '',
     // Language of the generated MR title/description: a code ("es", "en", "pt-BR") or a name
-    language: 'es'
+    language: 'es',
+    // Provider the user has agreed to send task IDs/descriptions and commit messages to (see
+    // ai-consent.js); asking again whenever the provider changes. Empty = not asked yet.
+    acknowledgedProvider: ''
   },
   release: {
     autoCreateMR: true,
