@@ -8,7 +8,7 @@ const { scenario } = require('./helpers/closure-scenario');
 const { createFixture, runRelease } = require('./helpers/git-fixture');
 
 test('--with-dependencies releases the closure: commits without the task ID travel with it, in history order', () => {
-  const { fx, c } = scenario();
+  const { fx, c } = scenario({ missingPartial: false });
   try {
     const { code, out } = runRelease(fx, ['-b', 'PB-9', '--with-dependencies']);
     assert.equal(code, 0, out);
@@ -27,34 +27,37 @@ test('--with-dependencies releases the closure: commits without the task ID trav
   }
 });
 
-test('--no-closure keeps today\'s behaviour: only the commits that carry the task ID', () => {
-  const { fx } = scenario();
+test('--no-closure releases only the tagged commits, and the safety check still refuses code whose references are missing', () => {
+  const { fx } = scenario({ missingPartial: false });
   try {
     const { code, out } = runRelease(fx, ['-b', 'PB-9', '--no-closure']);
     assert.equal(code, 0, out);
-    assert.deepEqual(fx.git('log', '--format=%s', 'staging..release/PB-9-x').split('\n'), ['[PB-9] dashboard']);
     assert.doesNotMatch(out, /Commit closure/);
+    assert.match(out, /Found 1 commits to cherry-pick/);
+    assert.match(out, /included files reference things that don't exist on the release branch/);
+    assert.match(out, /⛔ \[PB-9\] release\/PB-9-x — BLOCKED/);
+    assert.deepEqual([...fx.localBranches(), ...fx.remoteBranches()].filter(b => b.startsWith('release/')), []);
   } finally {
     fx.cleanup();
   }
 });
 
 test('the closure list is a question: the harness takes the checked defaults, a "no" to dependencies skips it', () => {
-  const { fx } = scenario();
+  const { fx } = scenario({ missingPartial: false });
   try {
     const ask = runRelease(fx, ['-b', 'PB-9']);
     assert.equal(ask.code, 0, ask.out);
     assert.match(ask.out, /Commits to release for PB-9 \(space to toggle\):/);
-    assert.deepEqual(fx.git('log', '--format=%s', '--reverse', 'staging..release/PB-9-x').split('\n').length, 5);
+    assert.equal(fx.git('log', '--format=%s', '--reverse', 'staging..release/PB-9-x').split('\n').length, 5);
   } finally {
     fx.cleanup();
   }
 
-  const second = scenario();
+  const second = scenario({ missingPartial: false });
   try {
     const off = runRelease(second.fx, ['-b', 'PB-9', '--no-dependencies']);
     assert.doesNotMatch(off.out, /Commits to release for/);
-    assert.equal(second.fx.git('log', '--format=%s', 'staging..release/PB-9-x').split('\n').length, 1);
+    assert.match(off.out, /— BLOCKED/);
   } finally {
     second.fx.cleanup();
   }
@@ -75,6 +78,20 @@ test('a task commit already on the base under another SHA is reported and not ap
     assert.equal(code, 0, out);
     assert.match(out, /is already on the base under another SHA — not applied/);
     assert.match(out, /— SKIPPED/);
+    assert.deepEqual([...fx.localBranches(), ...fx.remoteBranches()].filter(b => b.startsWith('release/')), []);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a referenced file that nothing provides is a hard failure: BLOCKED, nothing pushed, nothing left behind', () => {
+  const { fx } = scenario(); // show.blade.php includes kpi.inc._missing, which no commit adds
+  try {
+    const { code, out } = runRelease(fx, ['-b', 'PB-9', '--with-dependencies']);
+    assert.equal(code, 0, out);
+    assert.match(out, /included files reference things that don't exist on the release branch: resources\/views\/kpi\/show\.blade\.php -> view kpi\.inc\._missing/);
+    assert.match(out, /⛔ \[PB-9\] release\/PB-9-x — BLOCKED/);
+    assert.match(out, /Reason: Included files reference missing files/);
     assert.deepEqual([...fx.localBranches(), ...fx.remoteBranches()].filter(b => b.startsWith('release/')), []);
   } finally {
     fx.cleanup();

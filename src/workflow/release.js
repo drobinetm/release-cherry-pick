@@ -24,9 +24,11 @@ const { createAiConflictGate } = require('./ai-conflict-gate');
 const { expandCommitsWithClosure } = require('./closure-flow');
 const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveMissingCommits } = require('./missing-commits-flow');
+const { checkTreeParity } = require('../git/parity');
+const { findUnknownColumns } = require('../git/schema-check');
 const { resolveCommitConflicts } = require('./conflict-resolution');
 const { createGit } = require('../git/instance');
-const { touchedByAi, listKeptOursFiles } = require('../report/ai-report');
+const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
 const { ConfigError, GitError } = require('../utils/errors');
 
@@ -324,6 +326,19 @@ async function runRelease(options = {}) {
         // and added once (one question per task), restarting the series with the enlarged set
         const missingState = {};
         let missingRounds = 0;
+        // Accepted missing commits: enlarge the set, drop the local attempt; the caller then retries
+        const applyMissingCommits = async (missing) => {
+          missingRounds++;
+          commits = await addCommits(branchInfo, commits, missing.added, stagingBranch);
+          if (closure) {
+            const order = new Map(commits.map((commit, position) => [commit.hash, position]));
+            closure.entries = [...closure.entries, ...missing.additions.map(entry => ({ ...entry, selected: true }))].sort((a, b) => order.get(a.hash) - order.get(b.hash));
+          }
+          await discardReleaseBranch(createdBranch, base || stagingBranch);
+          createdBranch = null;
+          unfinishedBranch = null;
+          logger.info(`Restarting ${taskId} with ${commits.length} commit(s)`);
+        };
 
         for (;;) {
           // Create release branch
@@ -435,16 +450,7 @@ async function runRelease(options = {}) {
               });
               if (signal.interrupted) return outcome('INTERRUPTED');
               if (missing.kind === 'accepted') {
-                missingRounds++;
-                commits = await addCommits(branchInfo, commits, missing.added, stagingBranch);
-                if (closure) {
-                  const order = new Map(commits.map((commit, position) => [commit.hash, position]));
-                  closure.entries = [...closure.entries, ...missing.additions.map(entry => ({ ...entry, selected: true }))].sort((a, b) => order.get(a.hash) - order.get(b.hash));
-                }
-                await discardReleaseBranch(createdBranch, base || stagingBranch);
-                createdBranch = null;
-                unfinishedBranch = null;
-                logger.info(`Restarting ${taskId} with ${commits.length} commit(s)`);
+                await applyMissingCommits(missing);
                 continue;
               }
               if (missing.kind === 'declined') {
@@ -536,6 +542,63 @@ async function runRelease(options = {}) {
             emptyBranches.push(createdBranch);
             unfinishedBranch = null;
             return outcome('SKIPPED', releaseBranch.branch);
+          }
+
+          // Before anything is pushed: the release must end up where the source branch is for the files
+          // it touched, whatever it references must exist, and its queries must fit the base's schema
+          const parity = await checkTreeParity({
+            git, releaseBranch: releaseBranch.branch, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`,
+            stagingBranch, selectedHashes: commits.map(commit => commit.hash), aiFiles: listAiFiles(cherryPickResult.aiResolved)
+          });
+
+          if (parity.missingReferences.length > 0) {
+            const listing = parity.missingReferences.slice(0, 5).map(ref => `${ref.file} -> ${ref.kind} ${ref.name} (${ref.expected})`).join('; ');
+            logger.error(`${taskId}: included files reference things that don't exist on the release branch: ${listing}`);
+            if (missingRounds < 3) {
+              const missing = await resolveMissingCommits({
+                branchInfo, commits, outcome: { missingFiles: [...new Set(parity.missingReferences.map(ref => ref.expected))] },
+                stagingBranch, mode: dependencyMode, maxDepth: closureDepth, releaseStatus, git, state: missingState
+              });
+              if (signal.interrupted) return outcome('INTERRUPTED');
+              if (missing.kind === 'accepted') {
+                await applyMissingCommits(missing);
+                continue;
+              }
+            }
+            releaseStatus.markBlocked(taskId, releaseBranch.branch, [], `Included files reference missing files: ${listing}`);
+            emptyBranches.push(createdBranch);
+            unfinishedBranch = null;
+            return outcome('BLOCKED', releaseBranch.branch);
+          }
+
+          if (parity.unexplained.length > 0) {
+            const list = parity.unexplained.slice(0, 8).join(', ');
+            logger.warn(`${taskId}: release differs from source in ${parity.unexplained.length} file(s) with no explanation (hunks may be missing): ${list}`);
+            let accepted = Boolean(options.acceptTreeDifferences);
+            if (!accepted) {
+              ({ accepted } = await inquirer.prompt([{ type: 'confirm', name: 'acceptTreeDifferences', message: `Release ${taskId} even though it differs from the source in ${parity.unexplained.length} file(s)?`, default: false }]));
+            }
+            if (!accepted) {
+              releaseStatus.markBlocked(taskId, releaseBranch.branch, [], `Release differs from source in ${parity.unexplained.length} file(s) and was not confirmed: ${list}`);
+              emptyBranches.push(createdBranch);
+              unfinishedBranch = null;
+              return outcome('BLOCKED', releaseBranch.branch);
+            }
+            releaseStatus.addNote(taskId, `Release differs from source in ${parity.unexplained.length} file(s), accepted by you: ${list}`);
+          }
+          if (parity.explained.size > 0) {
+            releaseStatus.addNote(taskId, `Release differs from source in ${parity.explained.size} file(s), explained: ${[...parity.explained].slice(0, 5).map(([file, why]) => `${file} (${why})`).join('; ')}${parity.explained.size > 5 ? '; ...' : ''}`);
+          }
+
+          try {
+            const unknownColumns = await findUnknownColumns({ git, releaseBranch: releaseBranch.branch, stagingBranch });
+            if (unknownColumns.length > 0) {
+              const text = unknownColumns.slice(0, 8).map(item => `${item.column} (${item.file})`).join(', ');
+              logger.warn(`${taskId} uses columns not present on ${stagingBranch}: ${text} — adapt the queries or include the migration`);
+              releaseStatus.addNote(taskId, `Uses columns not present on ${stagingBranch}: ${text}`);
+            }
+          } catch (error) {
+            logger.warn(`Could not compare the queries with the base schema: ${error.message}`);
           }
 
           // Create MR if configured: stacked releases target their dependency's release branch

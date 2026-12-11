@@ -81,6 +81,9 @@ node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e
 # report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
 node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
 
+# Release even if the release branch differs from the source in files with no explanation
+node src/index.js release --branches PB-123 --accept-tree-differences
+
 # Continue even if release/*PB-123* or an MR for PB-123 already exists
 node src/index.js release --branches PB-123 --ignore-existing
 
@@ -98,6 +101,14 @@ In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted,
 A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+### Checks before anything is pushed
+
+After the series is applied and before the push, for the files the selected commits touched:
+
+- **Tree parity**: the release branch is compared with the source branch's tip (`git diff <release> <source tip> -- <files>`). A difference must have a reason — commits deliberately left out touch the file, the AI adapted it, the base changed it since the branch was cut, or a commit from another branch was included — and those are listed in the summary. Any other difference means hunks may be missing: *"release differs from source in N files"* with the list, and you must confirm (`--accept-tree-differences` confirms without asking); not confirmed → the task is `BLOCKED` and nothing is pushed.
+- **Referenced files exist**: Blade `@include`/`@extends`/`@each`/`@component`, `view()`, `config('file.key')` and project PHP classes (`use`/FQCN, by `composer.json` PSR-4) used by those files must exist on the release branch. A missing one is a **hard failure**: the commits that add it are searched in the source history (same as for a conflicting commit: listed, asked once, series restarted) and, if none does, the task is `BLOCKED`. This runs even with `--no-closure`.
+- **Schema warning**: query-builder/Eloquent columns added by the release (`where('col')`, `orderBy`, `select`, …, also `Model::where`) that no migration on the release branch creates are warned about — *"uses columns not present on staging: …"* — and noted in the summary, so a person (or the AI) adapts the query. Only a warning: raw SQL and dynamic names are not analyzed, and nothing is guessed.
 
 ### Is somebody already releasing the task?
 
