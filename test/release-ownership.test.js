@@ -153,7 +153,8 @@ test('G: every file gets its turn: the resolved one is kept on the local branch,
     assert.match(out, /resolved by the AI: a\.conf/);
     assert.match(out, /needs a person: b\.conf/);
     assert.match(out, /\? Which bravo wins\?/);
-    assert.match(out, /CONFLICT \(needs human\)/);
+    assert.match(out, /PARTIAL \(1 applied, 1 by the AI, 1 pending\)/);
+    assert.match(out, /CONFLICT: 1 \(1 partial\)/);
     assert.deepEqual(localReleases(fx), ['release/PB-1-x'], 'the branch is kept');
     assert.deepEqual(fx.remoteBranches().filter(name => name.startsWith('release/')), [], 'never pushed');
     assert.equal(fx.git('show', 'release/PB-1-x:a.conf'), 'alpha=staging+task');

@@ -109,6 +109,10 @@ function alreadyContains(state, before, after) {
   return meaningful.every(lines => text.includes(lines.join('\n')));
 }
 
+// The hunk that CREATES a file (@@ -0,0 +1,94 @@). When the file already exists on the base it is not a change the task
+// carries: it holds whatever the creating commit registered, mostly other features'. A tagged commit's own hunks are exempt.
+const isCreationHunk = (hunk) => /^@@ -0,0 /.test(hunk.header);
+
 // Class names an owned PHP file declares (the words that other files use to wire it)
 function declaredClasses(content) {
   return [...String(content).matchAll(/^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/gm)].map(match => match[1]);
@@ -392,6 +396,7 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
             if (filePatch.path !== target) continue;
             for (const hunk of filePatch.hunks) {
               if (added(hunk).some(line => definesConstant(line, constant))) {
+                if (isCreationHunk(hunk)) continue;
                 if (await bring({ commit, file: target, hunk, why: `defines ${className.split('\\').pop()}::${constant}, used by ${source.file}` })) changed = true;
                 found = true;
               }
@@ -427,7 +432,7 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
           if (!isSharedFile(filePatch.path) || filePatch.binary) continue;
           for (const hunk of filePatch.hunks) {
             const hit = added(hunk).map(line => line.match(pattern)).find(Boolean);
-            if (hit && await bring({ commit: commitBy.get(commit.hash), file: filePatch.path, hunk, why: `wires ${hit[1]}, which the task owns` })) changed = true;
+            if (hit && !isCreationHunk(hunk) && await bring({ commit: commitBy.get(commit.hash), file: filePatch.path, hunk, why: `wires ${hit[1]}, which the task owns` })) changed = true;
           }
         }
       }

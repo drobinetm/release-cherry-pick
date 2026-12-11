@@ -161,10 +161,9 @@ test('a single markdown fence around the JSON is tolerated', async () => {
   }
 });
 
-test('content with conflict markers, a missing final newline or other line endings is rejected', async () => {
+test('content with conflict markers or other line endings is rejected', async () => {
   const bad = [
     OURS.replace("    'b',", "<<<<<<< HEAD\n    'b',\n=======\n    'c',\n>>>>>>> abc1234"),
-    MERGED.trimEnd(),
     MERGED.replace(/\n/g, '\r\n')
   ];
   for (const content of bad) {
@@ -511,4 +510,15 @@ test('a class that only exists in an untagged commit: pre-check lists it and nee
   } finally {
     fx.cleanup();
   }
+});
+
+test('a missing or extra final newline is normalised to the release branch convention, not rejected', () => {
+  const evaluate = (content, ours) => evaluateModelResult(JSON.parse(answers.resolved('routes.php', content)), { filePath: 'routes.php', ours });
+  const missing = evaluate(MERGED.trimEnd(), OURS);
+  assert.equal(missing.outcome, 'accepted');
+  assert.equal(missing.content, MERGED);
+  assert.deepEqual(missing.report.normalized, ['final newline copied from the release branch']);
+  const extra = evaluate(MERGED, OURS.trimEnd());
+  assert.equal(extra.outcome, 'accepted');
+  assert.equal(extra.content, MERGED.trimEnd());
 });

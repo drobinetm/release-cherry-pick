@@ -31,7 +31,9 @@ function collectNeeds({ missingSymbols = [], missingFiles = [], needsCommits = [
   };
   for (const path of missingFiles) add({ label: path, path });
   for (const item of [...needsCommits, ...missingSymbols]) {
-    add(looksLikePath(item) ? { label: item, path: item } : { label: item, symbol: item });
+    // "text:kpi-dashboard.show": something a hunk adds, searched in the source history instead of looked up as a path or class
+    if (item.startsWith('text:')) add({ label: item.slice(5), search: item.slice(5) });
+    else add(looksLikePath(item) ? { label: item, path: item } : { label: item, symbol: item });
   }
   if (orphan && file) {
     for (const hunk of orphan.orphans || []) {

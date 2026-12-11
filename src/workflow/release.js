@@ -565,7 +565,7 @@ async function runRelease(options = {}) {
               if (applied.wiring.length > 0) releaseStatus.addNote(taskId, `Resolved by the AI${applied.partial ? ' and kept on the local release branch' : ''}: ${applied.wiring.join(', ')}`);
             }
             return {
-              success: false, partial: applied.partial, commitsCherryPicked: 0, commitsAlreadyApplied: 0,
+              success: false, partial: applied.partial, partialInfo: applied.partial ? { applied: applied.files.length, byAi: applied.wiring.length, pending: applied.pending.length } : null, commitsCherryPicked: 0, commitsAlreadyApplied: 0,
               conflicts: [{ commit: 'ownership', files: applied.pending.map(item => item.file), unmerged: [], resolution: applied.stop || null, reason: applied.reason, questions: applied.pending.flatMap(item => item.questions) }],
               commits
             };
@@ -604,10 +604,12 @@ async function runRelease(options = {}) {
                 cherryPickResult = snapped;
                 break failure;
               }
+              const keptBranch = await keepPartialBranch(cherryPickResult);
               releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles, {
-                needsHuman: true, questions: [...new Set([...(aiOutcome.questions || []), ...cherryPickResult.conflicts.flatMap(c => c.questions || [])])], reason: aiOutcome.reason
+                needsHuman: true, questions: [...new Set([...(aiOutcome.questions || []), ...cherryPickResult.conflicts.flatMap(c => c.questions || [])])], reason: aiOutcome.reason,
+                partial: keptBranch ? cherryPickResult.partialInfo : null
               });
-              if (!(await keepPartialBranch(cherryPickResult))) emptyBranches.push(createdBranch);
+              if (!keptBranch) emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               return outcome('CONFLICT', releaseBranch.branch);
             }
@@ -648,7 +650,8 @@ async function runRelease(options = {}) {
                 cherryPickResult = snapped;
                 break failure;
               }
-              if (!(await keepPartialBranch(cherryPickResult))) emptyBranches.push(createdBranch);
+              const keptBranch = await keepPartialBranch(cherryPickResult);
+              if (!keptBranch) emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               if (aiOutcome && aiOutcome.kind === 'needs_dependency') {
                 // Depends on work that isn't on the release branch and can't be found: never stub it
@@ -659,7 +662,7 @@ async function runRelease(options = {}) {
                 return outcome('BLOCKED', releaseBranch.branch);
               }
               // Plain conflict: do nothing further for this branch (no push, no MR) — just record it.
-              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles);
+              releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles, { partial: keptBranch ? cherryPickResult.partialInfo : null });
               return outcome('CONFLICT', releaseBranch.branch);
             }
 

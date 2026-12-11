@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const { simpleGit } = require('simple-git');
 const { createFixture } = require('./helpers/git-fixture');
 const { computeOwnership, alreadyContains } = require('../src/git/ownership');
-const { applyOwnership, describeOwnership } = require('../src/git/ownership-apply');
+const { applyOwnership, describeOwnership, missingPromised, promisedIdentifiers } = require('../src/git/ownership-apply');
+const { collectNeeds } = require('../src/git/missing-commits');
 
 const PROVIDER = (listen, boot) => `<?php
 namespace App\\Providers;
@@ -499,7 +500,7 @@ test('a kept partial branch does not hold a file that uses a constant the releas
   }
 });
 
-test('a dependency-stopped file is never offered for a decision, so its stop stays and is the one reported', async () => {
+test('a dependency-stopped file is offered like the others; once it is resolved its stop does not outlive it', async () => {
   const { fx, tagged, git } = twoFilesScenario();
   try {
     const ownership = await twoFilesOwnership(fx, git, tagged);
@@ -513,11 +514,95 @@ test('a dependency-stopped file is never offered for a decision, so its stop sta
       }
       return { stop: { resolved: false, kind: 'needs_human', reason: 'unsure', questions: ['?'] } };
     };
-    // Other.php stops on a dependency; the person answers it, and it gets resolved. Roles.php stays pending.
-    const result = await applyRoles(fx, git, ownership, { resolveFile, decide: async (items) => Object.fromEntries(items.map(item => [item.file, item.file === 'app/Other.php' ? { mode: 'answer', answer: 'ignore Thing' } : { mode: 'leave' }])) });
-    // a dependency stop is not offered for a decision at all, so Other.php stays pending with its stop
+    let offered = null;
+    const result = await applyRoles(fx, git, ownership, { resolveFile, decide: async (items) => {
+      offered = items.map(item => item.file).sort();
+      return Object.fromEntries(items.map(item => [item.file, item.file === 'app/Other.php' ? { mode: 'answer', answer: 'ignore Thing' } : { mode: 'leave' }]));
+    } });
+    assert.deepEqual(offered, ['app/Other.php', 'app/Roles.php'], 'dependency stops are part of the decision screen');
+    assert.deepEqual(result.pending.map(item => item.file), ['app/Roles.php']);
+    assert.equal(result.stop.kind, 'needs_human', 'the stale dependency stop of the resolved file is gone');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// The promised-hunk check looks at the NET effect, not at every word a hunk ever added
+const hunkOf = (adds, removes = []) => ({ commit: 'c', hunk: { header: '@@ -1,1 +1,1 @@', lines: [...removes.map(text => ({ type: '-', text })), ...adds.map(text => ({ type: '+', text }))] } });
+const orderOf = (...hashes) => new Map(hashes.map((hash, index) => [hash, index]));
+
+test('net effect: what a later task hunk removes, or the source tip no longer has, is never required', () => {
+  const first = { ...hunkOf(['    private FakeAlertsPort $alerts;']), commit: 'a' };
+  const second = { ...hunkOf(['    private EloquentAlerts $alerts;'], ['    private FakeAlertsPort $alerts;']), commit: 'b' };
+  const answer = '<?php\nclass X { private EloquentAlerts $alerts; }\n';
+  const order = orderOf('a', 'b');
+  assert.deepEqual(missingPromised([first, second], answer, '<?php\nclass X {}\n', { order }), [], 'superseded by a later hunk');
+  assert.equal(missingPromised([first], answer, '<?php\nclass X {}\n', { order })[0].missing[0], 'FakeAlertsPort', 'alone it is still promised');
+  // the final version of the file on the tip does not have it either
+  assert.deepEqual(missingPromised([first], answer, '<?php\nclass X {}\n', { tip: answer, order }), []);
+  // a human-readable label is not an identifier; a route name is
+  const label = hunkOf(["    'label' => 'Ejecutivo de Cuentas',", "    'route' => 'kpi-dashboard.show',"]);
+  const promised = promisedIdentifiers(label.hunk, '<?php\n');
+  assert.ok(promised.includes('kpi-dashboard.show'));
+  assert.ok(!promised.some(id => /Ejecutivo|Cuentas/.test(id)), promised.join(','));
+});
+
+test('a creation hunk of a file the base already has is not a task hunk, even when it mentions an owned class', async () => {
+  const fx = createFixture();
+  try {
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('base', { 'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/' } } }) });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-T1-prov');
+    // the branch CREATES the provider (and registers other features' things plus Dash); staging has its own later
+    fx.commit('provider created with many registrations', { 'app/Providers/AppProvider.php': '<?php\nclass AppProvider {\n    public function register() {\n        $this->app->bind(Dash::class);\n        $this->app->bind(ReminderRepository::class);\n    }\n}\n' });
+    const tagged = fx.commit('[PB-T1] dashboard', { 'app/Kpi/Dash.php': '<?php\nnamespace App\\Kpi;\nclass Dash {}\n' });
+    fx.push('feature/PB-T1-prov');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging has its own provider', { 'app/Providers/AppProvider.php': '<?php\nclass AppProvider {\n    public function register() {}\n}\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    const ownership = await computeOwnership({ git: simpleGit(fx.work), sourceRef: 'origin/feature/PB-T1-prov', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [{ hash: tagged, message: '[PB-T1] dashboard' }] });
+    assert.ok(ownership.owned.has('app/Kpi/Dash.php'));
+    assert.ok(!ownership.shared.has('app/Providers/AppProvider.php'), 'the creation hunk brings other features\' bindings');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('an answer that imports a class that exists nowhere is rejected and retried', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const messages = [];
+    const resolveFile = async ({ filePath, input }) => {
+      messages.push(input.values.commitMessage);
+      const ported = input.ours.replace("const AGENT = 'agent';", "const AGENT = 'agent';\n    const EXECUTIVE_ACCOUNT = 'executive_account';");
+      const content = messages.length === 1 ? ported.replace('namespace App;', 'namespace App;\n\nuse App\\Reminders\\ReminderRepository;') : ported;
+      fs.writeFileSync(path.join(fx.work, filePath), content);
+      await git.raw(['add', filePath]);
+      return { entry: { path: filePath, action: 'write', report: {} } };
+    };
+    const result = await applyRoles(fx, git, ownership, { resolveFile });
+    assert.equal(messages.length, 2);
+    assert.match(messages[1], /the answer imports App\\Reminders\\ReminderRepository, which does not exist on the release branch/);
+    assert.equal(result.success, true, result.reason);
+    assert.doesNotMatch(fx.git('show', 'HEAD:app/Roles.php'), /ReminderRepository/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a missing prerequisite the model could not name is searched by what the task hunks add', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const resolveFile = async ({ filePath }) => ({ stop: { resolved: false, kind: 'needs_dependency', reason: 'depends on unreleased work', missingSymbols: [], missingFiles: [], needsCommits: [], file: filePath, files: [] } });
+    const result = await applyRoles(fx, git, ownership, { resolveFile });
     assert.equal(result.stop.kind, 'needs_dependency');
-    assert.deepEqual(result.pending.map(item => item.file).sort(), ['app/Other.php', 'app/Roles.php']);
+    assert.ok(result.stop.needsCommits.includes('text:EXECUTIVE_ACCOUNT'), result.stop.needsCommits.join(','));
+    assert.deepEqual(collectNeeds({ needsCommits: ['text:kpi-dashboard.show'] }), [{ label: 'kpi-dashboard.show', search: 'kpi-dashboard.show' }]);
   } finally {
     fx.cleanup();
   }

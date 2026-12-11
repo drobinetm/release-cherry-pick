@@ -131,16 +131,19 @@ function evaluateModelResult(result, { filePath, ours }, { decisive = false } = 
   if (hasConflictMarkers(result.content)) {
     return human('the resolved content still has conflict markers');
   }
+  // The final newline is a convention of the file, not a decision: copy OURS' instead of rejecting the answer
   if (ours !== null && ours !== undefined) {
     if (endsWithNewline(result.content) !== endsWithNewline(ours)) {
-      return human('the resolved content does not end like the file on the release branch (final newline)');
+      result = { ...result, content: endsWithNewline(ours) ? `${result.content}${ours.includes('\r\n') ? '\r\n' : '\n'}` : result.content.replace(/(\r?\n)+$/, '') };
+      report.normalized = ['final newline copied from the release branch'];
     }
     const oursCrlf = ours.includes('\r\n');
     if ((oursCrlf && /(^|[^\r])\n/.test(result.content)) || (!oursCrlf && result.content.includes('\r\n'))) {
       return human('the resolved content does not keep the line endings of the release branch');
     }
   } else if (!endsWithNewline(result.content)) {
-    return human('the resolved content has no final newline');
+    result = { ...result, content: `${result.content}\n` };
+    report.normalized = ['a final newline was added'];
   }
 
   return { outcome: 'accepted', action: 'write', content: result.content, report };

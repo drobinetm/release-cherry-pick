@@ -68,7 +68,7 @@ function generateMarkdownSummary(releaseStatus) {
     const statusIcon = { PROCEDE: '✅', 'RESOLVED-BY-AI': '🤖', CONFLICT: '⚠️', SKIPPED: 'ℹ️', BLOCKED: '⛔' }[result.status] || '❌';
     markdown += `### ${statusIcon} ${result.taskId}\n\n`;
     markdown += `- **Branch:** ${result.branch}\n`;
-    markdown += `- **Status:** ${result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : (result.status === 'RESOLVED-BY-AI' && (result.aiResolved || []).some(entry => entry.files.some(file => file.decisive)) ? 'RESOLVED-BY-AI (decided)' : result.status)}\n`;
+    markdown += `- **Status:** ${result.status === 'CONFLICT' && result.partial ? `PARTIAL (${result.partial.applied} applied${result.partial.byAi ? `, ${result.partial.byAi} by the AI` : ''}, ${result.partial.pending} pending)` : result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : (result.status === 'RESOLVED-BY-AI' && (result.aiResolved || []).some(entry => entry.files.some(file => file.decisive)) ? 'RESOLVED-BY-AI (decided)' : result.status)}\n`;
 
     if (result.mrLink) {
       markdown += `- **MR:** [View MR](${result.mrLink})\n`;

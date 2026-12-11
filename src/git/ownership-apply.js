@@ -2,8 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths } = require('./conflict-context');
-const { applyHunk, added } = require('./hunks');
+const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths, treeFiles } = require('./conflict-context');
+const { applyHunk, added, removed } = require('./hunks');
 const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = require('./ownership');
 const { needsHuman } = require('../workflow/conflict-resolution');
 const { merge3, unifiedDiff, isInside, isBinary } = require('./snapshot');
@@ -58,27 +58,66 @@ function writeFile(cwd, file, content) {
 // Words that say nothing about whether a hunk made it into an answer
 const COMMON = new Set(['return', 'public', 'private', 'protected', 'static', 'function', 'class', 'const', 'array', 'string', 'false', 'foreach', 'while', 'elseif', 'throw', 'namespace', 'extends', 'implements', 'interface', 'abstract', 'final', 'readonly', 'global', 'include', 'require', 'endif', 'endforeach', 'isset', 'empty']);
 
+const WORD = /[A-Za-z_][\w.-]{4,}/g;
+const wordsOf = (text) => new Set((String(text).match(WORD) || []).map(token => token.replace(/[.-]+$/, '')));
+
 // What a hunk brings that OURS lacks: identifiers (constants, classes, methods, route/view names, config keys) and
-// strings of 12+ characters from its added lines. A hunk whose additions are all already in OURS promises nothing.
-function promisedIdentifiers(hunk, ours) {
+// identifier-like strings (no spaces) of 12+ characters from its added lines. A hunk whose additions are all already
+// in OURS promises nothing. The NET effect counts: what the file's final state on the source tip no longer has, or a
+// later hunk of the same file removes, is not promised (a label corrected later, a fake replaced by the real class).
+//   tip      the source tip version of the file (null: not known)
+//   removedLater  Set of words removed by later task hunks of the file
+function promisedIdentifiers(hunk, ours, { tip = null, removedLater = null } = {}) {
   const text = String(ours === null || ours === undefined ? '' : ours);
-  const present = new Set(text.match(/[A-Za-z_][\w.-]*/g) || []);
+  const present = wordsOf(text);
+  const tipText = tip === null || tip === undefined ? null : String(tip);
+  const tipWords = tipText === null ? null : wordsOf(tipText);
   const ids = new Set();
-  for (const line of added(hunk)) {
-    for (const match of line.match(/[A-Za-z_][\w.-]{4,}/g) || []) {
+  const consider = (token, inTip) => {
+    if (removedLater && removedLater.has(token)) return;
+    if (tipWords && !inTip) return;
+    ids.add(token);
+  };
+  for (const rawLine of added(hunk)) {
+    // Text for people (a label, a sentence in quotes) is not code: it can be corrected later, translated or reworded
+    const line = rawLine.replace(/'[^'\n]*'|"[^"\n]*"/g, (literal) => (/^.[\w.:-]*.$/.test(literal) ? literal : "''"));
+    for (const match of line.match(WORD) || []) {
       const token = match.replace(/[.-]+$/, '');
-      if (token.length >= 5 && !COMMON.has(token.toLowerCase()) && !present.has(token)) ids.add(token);
+      if (token.length >= 5 && !COMMON.has(token.toLowerCase()) && !present.has(token)) consider(token, tipWords && tipWords.has(token));
     }
-    for (const match of line.matchAll(/['"]([^'"\n]{12,})['"]/g)) if (!text.includes(match[1])) ids.add(match[1]);
+    for (const match of line.matchAll(/['"]([\w.:-]{12,})['"]/g)) if (!text.includes(match[1])) consider(match[1], tipText !== null && tipText.includes(match[1]));
   }
   return [...ids].slice(0, 12);
 }
 
-// Promised hunks whose identifiers are not in `content`: [{ commit, header, missing }]
-function missingPromised(hunks, content, ours) {
+// Promised hunks whose identifiers are not in `content`: [{ commit, header, missing }]. `entries` are the task hunks of
+// the file; they are taken in history order so that a later hunk can supersede an earlier one.
+function missingPromised(entries, content, ours, { tip = null, order = null } = {}) {
   const text = content === null ? '' : String(content);
-  return hunks.map(entry => ({ commit: entry.commit, header: entry.hunk.header, missing: promisedIdentifiers(entry.hunk, ours).filter(id => !text.includes(id)) }))
-    .filter(item => item.missing.length > 0);
+  const sorted = order ? [...entries].sort((a, b) => (order.get(a.commit) ?? 0) - (order.get(b.commit) ?? 0)) : entries;
+  return sorted.map((entry, index) => {
+    const removedLater = new Set();
+    for (const later of sorted.slice(index + 1)) for (const line of removed(later.hunk)) for (const word of wordsOf(line)) removedLater.add(word);
+    return { commit: entry.commit, header: entry.hunk.header, missing: promisedIdentifiers(entry.hunk, ours, { tip, removedLater }).filter(id => !text.includes(id)) };
+  }).filter(item => item.missing.length > 0);
+}
+
+// "use X\Y;" lines an answer ADDED (not in OURS) for a project class that exists nowhere: not in the release tree, not an
+// owned file, not defined by the answer itself. `exists(path)` tells whether a path is in the release tree or owned.
+function unresolvedImports(content, ours, { psr4, exists }) {
+  const before = importsOf(ours === null || ours === undefined ? '' : ours);
+  const own = namespaceOf(content);
+  const declared = new Set((String(content).match(/^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+(\w+)/gm) || []).map(line => line.trim().split(/\s+/).pop()));
+  const missing = [];
+  for (const [alias, fqcn] of importsOf(content)) {
+    if (before.get(alias) === fqcn) continue;
+    const paths = psr4Paths(fqcn, psr4);
+    if (paths.length === 0) continue; // not a project class (vendor, framework): cannot be checked from here
+    if (paths.some(candidate => exists(candidate))) continue;
+    if (own && fqcn === `${own}\\${alias}` && declared.has(alias)) continue;
+    missing.push(fqcn);
+  }
+  return missing;
 }
 
 // Class constants (Roles::EXECUTIVE_ACCOUNT) the written files use that the class in the release tree does not define
@@ -150,7 +189,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       }
       if (tip === release) continue; // the release already has exactly the branch's version
       const marked = merge3(cwd, release, '', tip);
-      conflicts.push({ file, kind: 'addadd', release, baseContent: null, synthetic: tip, marked: marked.conflict ? marked.content : null, unapplied: [], hunks: target.hunks });
+      conflicts.push({ file, kind: 'addadd', release, baseContent: null, synthetic: tip, tip, marked: marked.conflict ? marked.content : null, unapplied: [], hunks: target.hunks });
       continue;
     }
 
@@ -184,13 +223,13 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     // branch's tip version and the raw diffs of the providing commits, to port their intent onto OURS
     if (kind === 'shared' && unapplied.length > 0) {
       const tip = await readBlob(git, sourceRef, file);
-      conflicts.push({ file, kind, release, baseContent, synthetic: tip, marked: null, unapplied, hunks: target.hunks, rawDelta: true });
+      conflicts.push({ file, kind, release, baseContent, synthetic: tip, tip, marked: null, unapplied, hunks: target.hunks, rawDelta: true });
       continue;
     }
 
     const merged = merge3(cwd, release, baseContent, synthetic);
     if (merged.conflict) {
-      conflicts.push({ file, kind, release, baseContent, synthetic, marked: synthetic === null || release === null ? null : merged.content, unapplied, hunks: target.hunks });
+      conflicts.push({ file, kind, release, baseContent, synthetic, tip: kind === 'shared' ? await readBlob(git, sourceRef, file) : null, marked: synthetic === null || release === null ? null : merged.content, unapplied, hunks: target.hunks });
     } else if (merged.content === null) {
       if (release !== null) {
         await git.raw(['rm', '-f', '--', file]);
@@ -213,6 +252,9 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     const done = [];
     const undecided = [];
 
+    const psr4 = await readPsr4Map(git, 'HEAD');
+    const releaseFiles = await treeFiles(git, 'HEAD');
+    const knownPath = (candidate) => releaseFiles.has(candidate) || ownership.owned.has(candidate) || fs.existsSync(path.resolve(cwd, candidate));
     // Puts a file back as it is on the release branch
     const restore = async (item) => {
       if (item.release === null) await git.raw(['rm', '-f', '--ignore-unmatch', '--', item.file]);
@@ -224,11 +266,17 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       if (outcome.stop || !item.hunks || item.hunks.length === 0) return outcome;
       const check = () => {
         const written = path.resolve(cwd, item.file);
-        return missingPromised(item.hunks, fs.existsSync(written) ? fs.readFileSync(written, 'utf8') : '', item.release);
+        const content = fs.existsSync(written) ? fs.readFileSync(written, 'utf8') : '';
+        const problems = missingPromised(item.hunks, content, item.release, { tip: item.tip, order: ownership.order })
+          .map(entry => ({ commit: entry.commit, header: entry.header, missing: entry.missing, text: `promised hunk ${entry.commit.slice(0, 9)} ${item.file} not present in the result: ${entry.missing.join(', ')}` }));
+        for (const fqcn of unresolvedImports(content, item.release, { psr4, exists: knownPath })) {
+          problems.push({ commit: '', header: '', missing: [fqcn], text: `the answer imports ${fqcn}, which does not exist on the release branch, in the owned files or in the answer` });
+        }
+        return problems;
       };
       let missing = check();
       if (missing.length === 0) return outcome;
-      const feedback = (items) => items.map(entry => `promised hunk ${entry.commit.slice(0, 9)} ${item.file} not present in the result: ${entry.missing.join(', ')}`).join('; ');
+      const feedback = (items) => items.map(entry => entry.text).join('; ');
       await restore(item);
       // The rejection feedback goes to the retry only: a later pass (decisive, or with the person's answer) starts clean
       const retryInput = { ...input, values: { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` } };
@@ -237,7 +285,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       missing = check();
       if (missing.length === 0) return outcome;
       await restore(item);
-      return { stop: needsHuman(feedback(missing), { files: done, file: item.file, questions: missing.map(entry => `Where should ${entry.missing.join(', ')} (hunk ${entry.header} of ${entry.commit.slice(0, 9)}) go in ${item.file}?`) }) };
+      return { stop: needsHuman(feedback(missing), { files: done, file: item.file, questions: missing.map(entry => (entry.commit ? `Where should ${entry.missing.join(', ')} (hunk ${entry.header} of ${entry.commit.slice(0, 9)}) go in ${item.file}?` : `Does ${entry.missing.join(', ')} really have to be imported in ${item.file}?`)) }) };
     };
 
     for (const item of conflicts) {
@@ -284,9 +332,16 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       const outcome = await resolveChecked(item, input);
       if (outcome.stop) {
         // Not the end: the rest of the files still get their turn, and the person sees everything at once
-        result.pending.push({ file: item.file, reason: outcome.stop.reason || "the AI could not merge the task's files", questions: outcome.stop.questions || [] });
+        result.pending.push({ file: item.file, reason: outcome.stop.reason || "the AI could not merge the task's files", questions: outcome.stop.questions || [], kind: outcome.stop.kind });
         stops.push(outcome.stop);
-        if (outcome.stop.kind === 'needs_human') undecided.push({ item, input });
+        // A missing prerequisite the model could not name is searched by what the task's hunks add: the missing-commits flow
+        // looks for the commit that introduces it ("text:" needs are searched in the source history)
+        if (outcome.stop.kind === 'needs_dependency' && !(outcome.stop.missingSymbols || []).length && !(outcome.stop.needsCommits || []).length && !(outcome.stop.missingFiles || []).length) {
+          const wanted = [...new Set((item.hunks || []).flatMap(entry => promisedIdentifiers(entry.hunk, item.release, { tip: item.tip })))].slice(0, 5);
+          outcome.stop.needsCommits = wanted.map(text => `text:${text}`);
+        }
+        // In decisive mode a missing prerequisite is delegated like a needs_human: the tip version has the block
+        undecided.push({ item, input });
         continue;
       }
       done.push(outcome.entry);
@@ -300,7 +355,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     if (undecided.length > 0 && decide) {
       const choices = await decide(undecided.map(({ item }) => {
         const pending = result.pending.find(entry => entry.file === item.file);
-        return { file: item.file, reason: pending.reason, questions: pending.questions };
+        return { file: item.file, reason: pending.reason, questions: pending.questions, kind: pending.kind };
       }));
       for (const { item, input } of undecided) {
         const choice = choices[item.file] || { mode: 'leave' };

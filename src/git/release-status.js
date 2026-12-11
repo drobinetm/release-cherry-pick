@@ -7,6 +7,7 @@ const STATUS_ICONS = { PROCEDE: '✓', 'RESOLVED-BY-AI': '✎', CONFLICT: '⚠',
 
 function statusLabel(result) {
   if (result.status === 'RESOLVED-BY-AI' && (result.aiResolved || []).some(entry => entry.files.some(file => file.decisive))) return 'RESOLVED-BY-AI (decided)';
+  if (result.status === 'CONFLICT' && result.partial) return `PARTIAL (${result.partial.applied} applied${result.partial.byAi ? `, ${result.partial.byAi} by the AI` : ''}, ${result.partial.pending} pending)`;
   return result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : result.status;
 }
 
@@ -46,6 +47,8 @@ class ReleaseStatus {
       // CONFLICT the AI could not (or was not allowed to) settle: a person must decide
       needsHuman: Boolean(details.needsHuman),
       questions: details.questions || [],
+      // A release branch kept locally with part of the files: { applied, byAi, pending }
+      partial: details.partial || null,
       // Commits whose conflicts were resolved on the release branch by the AI: [{ commit, message, files }]
       aiResolved: details.aiResolved || [],
       notes: this.pendingNotes.get(taskId) || [],
@@ -93,6 +96,10 @@ class ReleaseStatus {
 
   getNoProcedeCount() {
     return this.results.filter(r => r.status === 'NO PROCEDE').length;
+  }
+
+  getPartialCount() {
+    return this.results.filter(r => r.status === 'CONFLICT' && r.partial).length;
   }
 
   getConflictCount() {
@@ -174,7 +181,7 @@ class ReleaseStatus {
     }
 
     console.log('─'.repeat(80));
-    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()} | SKIPPED: ${this.getSkippedCount()} | BLOCKED: ${this.getBlockedCount()} | RESOLVED-BY-AI: ${this.getAiResolvedCount()}`);
+    console.log(`\nTotal: ${this.results.length} | PROCEDE: ${this.getProcedeCount()} | NO PROCEDE: ${this.getNoProcedeCount()} | CONFLICT: ${this.getConflictCount()}${this.getPartialCount() > 0 ? ` (${this.getPartialCount()} partial)` : ''} | SKIPPED: ${this.getSkippedCount()} | BLOCKED: ${this.getBlockedCount()} | RESOLVED-BY-AI: ${this.getAiResolvedCount()}`);
   }
 }
 
