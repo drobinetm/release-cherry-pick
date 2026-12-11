@@ -72,7 +72,11 @@ async function expandCommitsWithClosure({ branchInfo, commits, explicitHashes = 
   const seedsOnBase = commits.filter(commit => closure.alreadyOnBase.some(item => item.hash === commit.hash));
 
   const shared = closure.candidates.filter(entry => entry.reason === 'shared');
-  if (added.length === 0 && dropped.length === 0 && seedsOnBase.length === 0 && closure.hubs.length === 0) {
+  const otherTasks = closure.candidates.filter(entry => entry.reason === 'other-task');
+  // --closure-all has work to do whenever shared or other-task commits exist, hubs or not
+  const nothingToDo = added.length === 0 && dropped.length === 0 && seedsOnBase.length === 0 && closure.hubs.length === 0
+    && shared.length === 0 && !(all && otherTasks.length > 0);
+  if (nothingToDo) {
     return { commits, closure };
   }
 

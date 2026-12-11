@@ -297,3 +297,28 @@ test('the closure thresholds are validated in the config', () => {
   config.release.closureOwnedPercent = 150;
   assert.throws(() => validateConfig(config), (error) => /closureHubThreshold/.test(error.message) && /closureOwnedPercent/.test(error.message));
 });
+
+test('--closure-all also works when what was left out is only shared (no hub files involved)', async () => {
+  const fx = createFixture();
+  try {
+    fx.commit('base', { 'shared.php': 'a\nb\nc\nd\ne\nf\ng\nh\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-14-x');
+    const tagged = fx.commit('[PB-14] edit', { 'shared.php': 'A\nb\nc\nd\ne\nf\ng\nh\n' });
+    const noise = [1, 2, 3].map(n => fx.commit(`someone else ${n}`, { 'shared.php': `A\nb\nc\nd\ne\nf\ng\n${'h'.repeat(n + 1)}\n` }));
+    fx.push('feature/PB-14-x');
+    fx.git('checkout', '-q', 'staging');
+
+    const branchInfo = { taskId: 'PB-14', branchName: 'feature/PB-14-x', sourceRef: 'origin/feature/PB-14-x' };
+    const base = { branchInfo, commits: [{ hash: tagged, message: '[PB-14] edit' }], stagingBranch: 'staging', maxDepth: 2, git: simpleGit(fx.work), mode: 'yes', ask: { pick: async () => assert.fail('asked') } };
+
+    const plain = await expandCommitsWithClosure({ ...base, releaseStatus: new ReleaseStatus() });
+    assert.deepEqual(plain.commits.map(c => c.hash), [tagged]);
+    assert.equal(plain.closure.hubs.length, 0, 'no hub: the commits are only shared');
+
+    const all = await expandCommitsWithClosure({ ...base, all: true, releaseStatus: new ReleaseStatus() });
+    assert.deepEqual(all.commits.map(c => c.hash), [tagged, ...noise]);
+  } finally {
+    fx.cleanup();
+  }
+});
