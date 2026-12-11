@@ -542,6 +542,8 @@ async function runRelease(options = {}) {
               baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile,
               // resolved files stay on the local branch unless the user said otherwise (--no-keep-on-conflict)
               keepPartial: options.keepOnConflict !== false,
+              // the model cannot investigate by itself (or --ai-mode prefetch): the tool does it first and puts the facts in the prompt
+              prefetch: useAi && aiGate.capabilities && aiGate.capabilities.mode === 'prefetch' ? { maxBytes: Math.min(12000, Math.floor(limitsFromConfig(config, aiGate.capabilities).budgets.promptBytes / 8)) } : null,
               // needs_human is not the end: the person may delegate the decision (only with the AI authorized)
               ...(useAi ? createDecisionHandlers({ options, dryRun }) : {})
             });

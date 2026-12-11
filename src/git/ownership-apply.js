@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths, treeFiles } = require('./conflict-context');
 const { applyHunk, added, removed } = require('./hunks');
+const { buildInvestigation } = require('./investigation');
 const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = require('./ownership');
 const { needsHuman } = require('../workflow/conflict-resolution');
 const { merge3, unifiedDiff, isInside, isBinary } = require('./snapshot');
@@ -161,7 +162,7 @@ async function restoreToBase(git, file) {
 // resolved files are committed while the pending ones stay as on the base.
 // Returns { success, partial, files, wiring (merged by the AI), pending [{ file, reason, questions }], aiEntries,
 // notApplicable, reason, stop, owned, shared }.
-async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false, decide = null, confirmDecisions = null }) {
+async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false, decide = null, confirmDecisions = null, prefetch = null }) {
   const mergeBase = (await git.raw(['merge-base', sourceRef, `origin/${stagingBranch}`])).trim();
   const result = { success: false, partial: false, files: [], wiring: [], pending: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
   const conflicts = [];
@@ -301,6 +302,15 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           : item.rawDelta
             ? 'shared file: the task\'s hunks come from intermediate commits and do not apply literally; THEIRS is the task branch tip version (it also holds other work: carry over only the COMMIT DELTA) and the COMMIT DELTA is the raw diffs of the providing commits'
             : 'shared file: only the listed hunks belong to the task; THEIRS is the branch point plus those hunks alone';
+      // Prefetch mode: the tool investigates FOR the model (symbol history, tip definitions, equivalents, migrations)
+      let investigation = '(none)';
+      if (prefetch && item.hunks && item.hunks.length > 0) {
+        const symbols = [...new Set(item.hunks.flatMap(entry => promisedIdentifiers(entry.hunk, item.release)))].slice(0, 10);
+        investigation = await buildInvestigation({
+          git, sourceRef, stagingBranch, symbols, hunks: item.hunks, ours: item.release === null ? '' : item.release,
+          ownedFiles: [...ownership.owned.keys()], maxBytes: prefetch.maxBytes
+        });
+      }
       const input = {
         ours: item.release,
         theirs: item.synthetic,
@@ -328,6 +338,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           ownedFiles: described.ownedFiles,
           sharedFiles: described.sharedFiles,
           leftOut: described.leftOut,
+          investigation,
           conventions: ''
         }
       };
