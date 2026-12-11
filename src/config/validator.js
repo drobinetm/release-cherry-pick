@@ -69,6 +69,8 @@ function validateConfig(config, source = 'configuration') {
     expect(release.mrSquash, 'release.mrSquash', isBoolean, 'true or false');
     expect(release.mrRemoveSourceBranch, 'release.mrRemoveSourceBranch', isBoolean, 'true or false');
     expect(release.verifyCommands, 'release.verifyCommands', isStringArray, 'a list of commands, e.g. ["php -l {file}"]');
+    expect(release.closureHubThreshold, 'release.closureHubThreshold', v => Number.isInteger(v) && v >= 1, 'a positive integer');
+    expect(release.closureOwnedPercent, 'release.closureOwnedPercent', v => Number.isInteger(v) && v >= 0 && v <= 100, 'an integer between 0 and 100');
     expect(release.closureMaxDepth, 'release.closureMaxDepth', v => Number.isInteger(v) && v >= 0 && v <= 10, 'an integer between 0 and 10');
     expect(release.dependencyMaxDepth, 'release.dependencyMaxDepth', v => Number.isInteger(v) && v >= 0 && v <= 10, 'an integer between 0 and 10');
     expect(release.defaultReviewers, 'release.defaultReviewers', isStringArray, 'a list of GitLab usernames');

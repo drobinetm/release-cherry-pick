@@ -261,6 +261,8 @@ async function runRelease(options = {}) {
   // task's files instead? --snapshot yes, --no-snapshot no, else asked once per task
   const snapshotMode = options.snapshot === true ? 'yes' : (options.snapshot === false ? 'no' : 'ask');
   const closureDepth = Number.isInteger(config.release.closureMaxDepth) ? config.release.closureMaxDepth : 2;
+  const closureHubThreshold = Number.isInteger(config.release.closureHubThreshold) ? config.release.closureHubThreshold : 15;
+  const closureOwnedPercent = Number.isInteger(config.release.closureOwnedPercent) ? config.release.closureOwnedPercent : 50;
   const git = createGit();
   const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
 
@@ -322,7 +324,8 @@ async function runRelease(options = {}) {
         if (commits && closureMode !== 'off') {
           const expanded = await expandCommitsWithClosure({
             branchInfo, commits, explicitHashes: [...(branchInfo.extraHashes || []), ...extraCommits.map(commit => commit.hash)],
-            stagingBranch, mode: closureMode, maxDepth: closureDepth, releaseStatus, git
+            stagingBranch, mode: closureMode, maxDepth: closureDepth, releaseStatus, git,
+            hubThreshold: closureHubThreshold, ownedPercent: closureOwnedPercent, all: Boolean(options.closureAll)
           });
           commits = expanded.commits;
           closure = expanded.closure;

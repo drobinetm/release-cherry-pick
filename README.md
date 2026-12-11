@@ -90,6 +90,9 @@ node src/index.js release --branches PB-123 --accept-tree-differences
 # Continue even if release/*PB-123* or an MR for PB-123 already exists
 node src/index.js release --branches PB-123 --ignore-existing
 
+# Include the commits that only share hub or shared files with the task, and other tasks' commits
+node src/index.js release --branches PB-123 --closure-all
+
 # Only the commits that carry the task ID, without growing them into the task's closure
 node src/index.js release --branches PB-123 --no-closure
 
@@ -137,10 +140,19 @@ Commits are found by their `[TASK-ID]` title, but a task's code also depends on 
 | Reason | What it is | Default |
 |---|---|---|
 | `tagged` / `loose` | the task ID is in the subject / elsewhere in the message | on |
-| `file-closure` | untagged commits that touch files the selected commits touch, and the commits that **added** the files the selected code references (Blade `@include`/`@extends`/`view()`, `config()`, project PHP classes by `composer.json` PSR-4), repeated until nothing new appears (`release.closureMaxDepth`, default 2) | on |
+| `file-closure` | untagged commits that touch **files the task owns**, and the commits that **added** the files the selected code references (Blade `@include`/`@extends`/`view()`, `config()`, project PHP classes by `composer.json` PSR-4; the file must not be on the base), repeated until nothing new appears (`release.closureMaxDepth`, default 2) | on |
+| `shared` | untagged commits that only share a *hub* or a *shared* file with the task (see below) | off |
 | `needed-by` | tagged for another task, but the task's code needs it (it adds a referenced file) | on |
 | `other-task` | tagged for another task, not needed | off |
 | `ignored` | lock-file churn, docs/specs-only, whitespace-only and scratch/debug commits, plus commits whose subject looks like `style:`/`format:`/`lint:` when nobody chose them (a *tagged* `[PB-1] format dates…` is real work and is kept): never picked | off |
+
+**Which files recruit.** Following every file the task touches pulled in far too much on a real branch (a bulk-update commit arrived just because it and the task both edit a big controller: 189 proposed commits against about 107 that belong). So the closure only grows through files the task *owns*:
+
+- a **hub** is a file touched by more than `release.closureHubThreshold` (default **15**) unreleased commits: the closure never grows through it — the task's own hunks in it come from the chosen commits;
+- a file is **owned** when a selected commit *adds* it, or at least `release.closureOwnedPercent` (default **50**) % of the unreleased commits touching it are already selected;
+- any other file the task touches is **shared** (it exists on the base and the task only edits it): it never recruits.
+
+The untagged commits left out because they only share hub/shared files are the `shared` group: collapsed into a single, **off-by-default** choice in the list ("include all N shared commits — they come through hub files such as …"). The tool always prints the totals and the 10 hub files that kept commits out. `--closure-all` turns on the `shared` and `other-task` groups too. To tune the thresholds for a repository, or to see what a task's closure would be without releasing anything, `node scripts/closure-report.js --repo <dir> --source <ref> --task <ID> [--base staging] [--hub-threshold N] [--owned-percent N] [--list] [--expect-include h,… --expect-exclude h,… --expect-path p,…]` prints the counts by reason and the hub files, read-only.
 
 Commits whose **patch is already on `staging`** under another SHA (squash, cherry-pick; `git cherry`) are listed as already on the base and not applied. When something was added you get one checkbox list grouped by reason (author, subject, files), in history order; `--with-dependencies` takes the defaults without asking, `--no-closure` (or `--no-dependencies`) keeps only the commits that carry the ID, as before. Commits given by hash are never ignored. The release summary notes the closure ("Commit closure: 12 commit(s) (5 tagged, 4 file-closure, 3 needed-by); 2 already on the base; 1 ignored").
 
@@ -256,6 +268,8 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "mrRemoveSourceBranch": true,
     "dependencyMaxDepth": 3,
     "closureMaxDepth": 2,
+    "closureHubThreshold": 15,
+    "closureOwnedPercent": 50,
     "verifyCommands": [],
     "branches": []
   }

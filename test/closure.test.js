@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { scenario } = require('./helpers/closure-scenario');
 const { createFixture } = require('./helpers/git-fixture');
 const { simpleGit } = require('simple-git');
-const { computeTaskClosure, describeClosure, classify } = require('../src/git/closure');
+const { computeTaskClosure, describeClosure, classify, DEFAULT_THRESHOLDS } = require('../src/git/closure');
 const { extractViewReferences, extractConfigReferences, referencesOf, pathIndex } = require('../src/git/references');
 const { expandCommitsWithClosure } = require('../src/workflow/closure-flow');
 const ReleaseStatus = require('../src/git/release-status');
@@ -173,4 +173,127 @@ test('an untagged commit that adds an @include\'d view is picked by the closure,
   } finally {
     fx.cleanup();
   }
+});
+
+// Two tasks edit one big controller (18 commits). Task PB-11's closure must not drag in task B's
+// untagged work through it, but must still find the untagged commit that adds a view its Blade @includes.
+function hubScenario() {
+  const fx = createFixture();
+  fx.commit('composer + controller', {
+    'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'ProApp\\\\': 'app/' } } }),
+    'app/Http/BigController.php': Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n') + '\n'
+  });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-11-x');
+  const touch = (n, message) => fx.commit(message, { 'app/Http/BigController.php': Array.from({ length: 40 }, (_, i) => (i === n ? `edit ${n} ${message}` : `line ${i}`)).join('\n') + '\n' });
+  const b = [];
+  for (let i = 0; i < 8; i++) b.push(touch(i, `B work ${i}`));
+  const a1 = fx.commit('[PB-11] dashboard page', {
+    'resources/views/a/show.blade.php': "@include('a.inc._part')\n",
+    'app/Http/BigController.php': Array.from({ length: 40 }, (_, i) => (i === 30 ? 'edit 30 A' : `line ${i}`)).join('\n') + '\n'
+  });
+  const part = fx.commit('part partial (no task id)', { 'resources/views/a/inc/_part.blade.php': '<div></div>\n' });
+  for (let i = 8; i < 16; i++) b.push(touch(i, `B work ${i}`));
+  fx.push('feature/PB-11-x');
+  fx.git('checkout', '-q', 'staging');
+  return { fx, a1, part, b, git: simpleGit(fx.work) };
+}
+
+test('a hub file does not recruit: task A keeps its view, task B\'s untagged commits stay out', async () => {
+  const { fx, a1, part, b, git } = hubScenario();
+  try {
+    const closure = await computeTaskClosure({ git, sourceRef: 'origin/feature/PB-11-x', stagingBranch: 'staging', taskId: 'PB-11', seeds: [{ hash: a1, message: '[PB-11] dashboard page' }] });
+
+    assert.deepEqual(closure.entries.map(e => [e.hash, e.reason]), [[a1, 'tagged'], [part, 'file-closure']].sort((x, y) => closure.candidates.findIndex(c => c.hash === x[0]) - closure.candidates.findIndex(c => c.hash === y[0])));
+    assert.match(closure.entries.find(e => e.hash === part).detail, /adds resources\/views\/a\/inc\/_part\.blade\.php, referenced by resources\/views\/a\/show\.blade\.php/);
+
+    for (const hash of b) {
+      const entry = closure.candidates.find(e => e.hash === hash);
+      assert.equal(entry.selected, false);
+      assert.equal(entry.reason, 'shared');
+      assert.match(entry.detail, /touches the hub app\/Http\/BigController\.php \(17 commits\)/);
+    }
+    assert.deepEqual(closure.hubs, [{ file: 'app/Http/BigController.php', commits: 17, blocked: 16 }]);
+    assert.deepEqual(closure.thresholds, DEFAULT_THRESHOLDS);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('the thresholds are the knobs: a high hub limit alone does not recruit shared files, a low ownership percentage does', async () => {
+  const { fx, a1, part, b, git } = hubScenario();
+  try {
+    const base = { git, sourceRef: 'origin/feature/PB-11-x', stagingBranch: 'staging', taskId: 'PB-11', seeds: [{ hash: a1, message: '[PB-11] dashboard page' }] };
+
+    const noHub = await computeTaskClosure({ ...base, hubThreshold: 100 });
+    assert.equal(noHub.hubs.length, 0);
+    assert.deepEqual(noHub.entries.map(e => e.hash).sort(), [a1, part].sort(), 'only 1 of 17 commits is the task\'s: the file is shared, not owned');
+    assert.match(noHub.candidates.find(e => e.hash === b[0]).detail, /which the task only shares \(1 of 17 commits selected\)/);
+
+    const loose = await computeTaskClosure({ ...base, hubThreshold: 100, ownedPercent: 5 });
+    assert.ok(b.every(hash => loose.entries.some(e => e.hash === hash)), 'with a low ownership percentage the file recruits');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a file the task adds is owned: untagged commits touching it are recruited; a shared base file never recruits', async () => {
+  const fx = createFixture();
+  try {
+    fx.commit('base', { 'shared.php': 'a\nb\nc\nd\ne\nf\ng\nh\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-13-x');
+    const added = fx.commit('[PB-13] new service', { 'app/Service.php': '<?php\n1\n', 'shared.php': 'A\nb\nc\nd\ne\nf\ng\nh\n' });
+    const fix = fx.commit('service fix, no id', { 'app/Service.php': '<?php\n2\n' });
+    const noise = [1, 2, 3].map(n => fx.commit(`someone else ${n}`, { 'shared.php': `A\nb\nc\nd\ne\nf\ng\n${'h'.repeat(n + 1)}\n` }));
+    fx.push('feature/PB-13-x');
+    fx.git('checkout', '-q', 'staging');
+
+    const closure = await computeTaskClosure({
+      git: simpleGit(fx.work), sourceRef: 'origin/feature/PB-13-x', stagingBranch: 'staging', taskId: 'PB-13', seeds: [{ hash: added, message: '[PB-13] new service' }]
+    });
+    assert.equal(closure.candidates.find(e => e.hash === fix).reason, 'file-closure');
+    assert.match(closure.candidates.find(e => e.hash === fix).detail, /touches app\/Service\.php, owned by the task/);
+    for (const hash of noise) {
+      assert.equal(closure.candidates.find(e => e.hash === hash).reason, 'shared', 'shared.php exists on the base: the task only edits it');
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('expandCommitsWithClosure: shared commits are off, a question of their own, and --closure-all includes them', async () => {
+  const { fx, a1, part, b, git } = hubScenario();
+  try {
+    const branchInfo = { taskId: 'PB-11', branchName: 'feature/PB-11-x', sourceRef: 'origin/feature/PB-11-x' };
+    const base = { branchInfo, commits: [{ hash: a1, message: '[PB-11] dashboard page' }], stagingBranch: 'staging', maxDepth: 2, git };
+
+    const defaults = await expandCommitsWithClosure({ ...base, mode: 'yes', releaseStatus: new ReleaseStatus(), ask: { pick: async () => assert.fail('asked') } });
+    assert.deepEqual(defaults.commits.map(c => c.hash), [a1, part]);
+
+    let shownReasons;
+    const asked = await expandCommitsWithClosure({
+      ...base, mode: 'ask', releaseStatus: new ReleaseStatus(),
+      ask: { pick: async (candidates, taskId, hubs) => { shownReasons = [candidates.filter(c => c.reason === 'shared').length, hubs[0].file]; return [a1, part]; } }
+    });
+    assert.deepEqual(shownReasons, [16, 'app/Http/BigController.php']);
+    assert.equal(asked.commits.length, 2);
+
+    const all = await expandCommitsWithClosure({ ...base, mode: 'yes', all: true, releaseStatus: new ReleaseStatus(), ask: { pick: async () => assert.fail('asked') } });
+    assert.equal(all.commits.length, 2 + b.length);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('the closure thresholds are validated in the config', () => {
+  const { getDefaultConfig } = require('../src/config/defaults');
+  const { validateConfig } = require('../src/config/validator');
+  const config = getDefaultConfig();
+  assert.equal(validateConfig(config), true);
+  assert.equal(config.release.closureHubThreshold, 15);
+  assert.equal(config.release.closureOwnedPercent, 50);
+  config.release.closureHubThreshold = 0;
+  config.release.closureOwnedPercent = 150;
+  assert.throws(() => validateConfig(config), (error) => /closureHubThreshold/.test(error.message) && /closureOwnedPercent/.test(error.message));
 });

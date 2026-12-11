@@ -62,6 +62,12 @@ const defaultConfig = {
     // Rounds of "commits that touch the same files / add what the code references" when growing a
     // task's commits into its closure
     closureMaxDepth: 2,
+    // A file touched by more than this many unreleased commits is a "hub": the closure never grows
+    // through it (a big controller everybody edits would pull in half the branch)
+    closureHubThreshold: 15,
+    // A file is "owned" by the task when a selected commit adds it, or at least this % of the commits
+    // touching it are already selected; only owned files recruit untagged commits
+    closureOwnedPercent: 50,
     branches: []
   }
 };

@@ -24,6 +24,7 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--accept-tree-differences') options.acceptTreeDifferences = true;
   else if (arg === '--snapshot') options.snapshot = true;
   else if (arg === '--no-snapshot') options.snapshot = false;
+  else if (arg === '--closure-all') options.closureAll = true;
   else if (arg === '--no-closure') options.closure = false;
   else if (arg === '--ai-resolve') options.aiResolve = true;
   else if (arg === '--no-ai-resolve') options.aiResolve = false;

@@ -117,20 +117,83 @@ async function buildCandidates({ git, range, equivalent, seedHashes, explicit, t
   return { candidates, alreadyOnBase };
 }
 
-// Touch rule: untagged commits that touch a file a selected commit touches
-function selectTouching(candidates) {
-  const selectedFiles = new Set(candidates.filter(entry => entry.selected).flatMap(entry => entry.files));
+// How the closure may grow through each file (see fileRole):
+//   hub     touched by more than `hubThreshold` unreleased commits: never recruits (a big controller
+//           everybody edits would pull in half the branch)
+//   owned   added by a selected commit, or at least `ownedPercent` % of the commits touching it are
+//           already selected: recruits the untagged commits that touch it
+//   shared  exists on the base and the task only edits it: its task hunks come from the chosen commits
+const DEFAULT_THRESHOLDS = { hubThreshold: 15, ownedPercent: 50 };
+
+function fileStats(candidates) {
+  const stats = new Map();
+  for (const entry of candidates) {
+    if (entry.reason === 'ignored') continue;
+    for (const change of entry.changes) {
+      const stat = stats.get(change.path) || { touching: 0, selected: 0, addedBySelected: false };
+      stat.touching++;
+      if (entry.selected) {
+        stat.selected++;
+        if (ADDED.has(change.status)) stat.addedBySelected = true;
+      }
+      stats.set(change.path, stat);
+    }
+  }
+  return stats;
+}
+
+function fileRole(stat, { hubThreshold, ownedPercent }) {
+  if (stat.touching > hubThreshold) return 'hub';
+  if (stat.addedBySelected || (stat.selected * 100) / stat.touching >= ownedPercent) return 'owned';
+  return 'shared';
+}
+
+// Touch rule: untagged commits that touch a file the task owns (see fileRole) are recruited
+function selectTouching(candidates, thresholds) {
+  const stats = fileStats(candidates);
   let changed = false;
   for (const entry of candidates) {
-    if (free(entry) && entry.kind === 'untagged') {
-      const shared = entry.files.find(file => selectedFiles.has(file));
-      if (shared) {
-        select(entry, 'file-closure', `touches ${shared}`);
-        changed = true;
-      }
+    if (!free(entry) || entry.kind !== 'untagged') continue;
+    const owned = entry.files.find(file => {
+      const stat = stats.get(file);
+      return stat && stat.selected > 0 && fileRole(stat, thresholds) === 'owned';
+    });
+    if (owned) {
+      select(entry, 'file-closure', `touches ${owned}, owned by the task`);
+      changed = true;
     }
   }
   return changed;
+}
+
+// What was left out because it only shares files with the task: marks those candidates 'shared' (off
+// by default, listed apart) and finds the hub files behind it. Returns [{ file, commits, blocked }],
+// the hubs that kept untagged commits out, most blocking first.
+function markShared(candidates, thresholds) {
+  const stats = fileStats(candidates);
+  const hubs = new Map();
+  for (const entry of candidates) {
+    if (!free(entry) || entry.kind !== 'untagged') continue;
+    let via = null;
+    for (const file of entry.files) {
+      const stat = stats.get(file);
+      if (!stat || stat.selected === 0) continue;
+      const role = fileRole(stat, thresholds);
+      if (role === 'hub') {
+        via = { file, text: `touches the hub ${file} (${stat.touching} commits)` };
+        const hub = hubs.get(file) || { file, commits: stat.touching, blocked: 0 };
+        hub.blocked++;
+        hubs.set(file, hub);
+        break;
+      }
+      via = via || { file, text: `touches ${file}, which the task only shares (${stat.selected} of ${stat.touching} commits selected)` };
+    }
+    if (via) {
+      entry.reason = 'shared';
+      entry.detail = via.text;
+    }
+  }
+  return [...hubs.values()].sort((a, b) => b.blocked - a.blocked || b.commits - a.commits);
 }
 
 // Reference rule: commits that add what the selected files reference. Returns { changed, unresolved }
@@ -165,7 +228,10 @@ async function selectReferenced({ candidates, content, psr4, baseIndex }) {
 //   alreadyOnBase  [{ hash, subject }] equivalent patches already on the base
 //   outside        seeds that are not in the range (given by hash from elsewhere), kept as they are
 //   unresolved     references of selected files that nothing on the base or in the range provides
-async function computeTaskClosure({ git = defaultGit, sourceRef, stagingBranch, taskId, seeds = [], explicitHashes = [], maxDepth = 2 }) {
+//   hubs           files that many commits touch, which kept untagged commits out: [{ file, commits, blocked }]
+//   thresholds     the hub / ownership thresholds used
+async function computeTaskClosure({ git = defaultGit, sourceRef, stagingBranch, taskId, seeds = [], explicitHashes = [], maxDepth = 2, hubThreshold = DEFAULT_THRESHOLDS.hubThreshold, ownedPercent = DEFAULT_THRESHOLDS.ownedPercent }) {
+  const thresholds = { hubThreshold, ownedPercent };
   const range = await loadRange(git, sourceRef, stagingBranch);
   const equivalent = await equivalentOnBase(git, sourceRef, stagingBranch);
   const { candidates, alreadyOnBase } = await buildCandidates({
@@ -183,13 +249,14 @@ async function computeTaskClosure({ git = defaultGit, sourceRef, stagingBranch, 
 
   let unresolved = [];
   for (let round = 0; round < maxDepth; round++) {
-    const touched = selectTouching(candidates);
+    const touched = selectTouching(candidates, thresholds);
     const referenced = await selectReferenced({ candidates, content, psr4, baseIndex });
     unresolved = referenced.unresolved;
     if (!touched && !referenced.changed) break;
   }
 
-  return { entries: candidates.filter(entry => entry.selected), candidates, alreadyOnBase, outside, unresolved };
+  const hubs = markShared(candidates, thresholds);
+  return { entries: candidates.filter(entry => entry.selected), candidates, alreadyOnBase, outside, unresolved, hubs, thresholds };
 }
 
 // "12 commits: 5 tagged, 4 file-closure, 3 needed-by; 2 already on the base; 1 ignored"
@@ -203,6 +270,7 @@ function describeClosure(closure) {
 }
 
 module.exports = {
+  DEFAULT_THRESHOLDS,
   loadRange,
   equivalentOnBase,
   classify,
