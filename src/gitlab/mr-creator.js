@@ -4,7 +4,7 @@ const logger = require('../utils/logger');
 const { GitLabError } = require('../utils/errors');
 const gitlab = require('./client');
 const { generateMRTitleAndDescription } = require('./ai-description');
-const { AI_LABEL, touchedByAi, buildAiReportSection } = require('../report/ai-report');
+const { AI_LABEL, AI_DECIDED_LABEL, touchedByAi, hasDecided, buildAiReportSection, buildAiDecidedSection } = require('../report/ai-report');
 
 function buildFallbackTitle(config, taskId, description) {
   const format = (config.release && config.release.mrTitleFormat) || '[{taskId}] {description}';
@@ -69,6 +69,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
     title = `Draft: ${title.replace(/^\s*(draft:|\[draft\])\s*/i, '')}`;
   }
   mrDescription += aiResolved.length > 0 ? `\n\n${buildAiReportSection(aiResolved)}` : '';
+  mrDescription += hasDecided(aiResolved) ? `\n\n${buildAiDecidedSection(aiResolved)}` : '';
 
   try {
     const result = await gitlab.createMergeRequest(config, {
@@ -78,7 +79,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
       description: mrDescription,
       reviewers,
       assignees: config.release.defaultAssignees || [],
-      labels: aiTouched ? [...new Set([...(config.release.defaultLabels || []), AI_LABEL])] : (config.release.defaultLabels || []),
+      labels: aiTouched ? [...new Set([...(config.release.defaultLabels || []), AI_LABEL, ...(hasDecided(aiResolved) ? [AI_DECIDED_LABEL] : [])])] : (config.release.defaultLabels || []),
       squash: config.release.mrSquash !== false,
       removeSourceBranch: config.release.mrRemoveSourceBranch !== false,
       members

@@ -42,7 +42,9 @@ const defaultConfig = {
     // ~50 KB: a file larger than the model can write back in one answer (see CONFLICT_MAX_TOKENS)
     // would come back cut off
     maxConflictFileBytes: 51200,
-    maxConflictCalls: 30
+    maxConflictCalls: 30,
+    // Calls where a person delegated the decision (--ai-decide); they have a limit of their own
+    maxDecisiveCalls: 15
   },
   release: {
     autoCreateMR: true,

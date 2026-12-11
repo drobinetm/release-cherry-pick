@@ -6,6 +6,7 @@ const { listAiFiles } = require('../report/ai-report');
 const STATUS_ICONS = { PROCEDE: '✓', 'RESOLVED-BY-AI': '✎', CONFLICT: '⚠', SKIPPED: '·', BLOCKED: '⛔' };
 
 function statusLabel(result) {
+  if (result.status === 'RESOLVED-BY-AI' && (result.aiResolved || []).some(entry => entry.files.some(file => file.decisive))) return 'RESOLVED-BY-AI (decided)';
   return result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : result.status;
 }
 

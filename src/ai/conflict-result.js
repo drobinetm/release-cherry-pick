@@ -84,7 +84,7 @@ function endsWithNewline(text) {
 //   { outcome: 'needs_human', reason, questions }
 //   { outcome: 'needs_dependency', reason, missingSymbols }
 // Everything that isn't clearly acceptable becomes needs_human: a wrong silent merge is worse than asking.
-function evaluateModelResult(result, { filePath, ours }) {
+function evaluateModelResult(result, { filePath, ours }, { decisive = false } = {}) {
   const human = (reason, questions = []) => ({ outcome: 'needs_human', reason, questions });
 
   if (result.status === 'needs_dependency') {
@@ -95,8 +95,9 @@ function evaluateModelResult(result, { filePath, ours }) {
   }
 
   // status is "resolved": every one of these must hold
-  if (result.confidence !== 'high') {
-    return human(`resolved with ${result.confidence} confidence (only "high" is accepted)`, stringList(result.questions));
+  const accepted = decisive ? ['high', 'medium'] : ['high'];
+  if (!accepted.includes(result.confidence)) {
+    return human(`resolved with ${result.confidence} confidence (only ${accepted.map(level => `"${level}"`).join(' or ')} ${accepted.length > 1 ? 'are' : 'is'} accepted)`, stringList(result.questions));
   }
   if (result.file !== filePath) {
     return human(`the answer is for ${JSON.stringify(result.file)}, not for ${filePath}`);
@@ -109,7 +110,9 @@ function evaluateModelResult(result, { filePath, ours }) {
     keptFromOurs: typeof result.kept_from_ours === 'string' ? result.kept_from_ours : '',
     carriedFromCommit: typeof result.carried_from_commit === 'string' ? result.carried_from_commit : '',
     ignoredFromTheirs: typeof result.ignored_from_theirs === 'string' ? result.ignored_from_theirs : '',
-    confidence: result.confidence
+    confidence: result.confidence,
+    assumptions: Array.isArray(result.assumptions) ? result.assumptions.filter(item => item && typeof item === 'object').map(item => ({ what: String(item.what || ''), why: String(item.why || ''), risk: String(item.risk || '') })) : [],
+    verify: stringList(result.verify)
   };
 
   if (result.action === 'drop') {

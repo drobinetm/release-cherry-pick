@@ -172,4 +172,26 @@ function renderConflictPrompt(values, template = CONFLICT_PROMPT) {
   return template.replace(/\{\{(\w+)\}\}/g, (match, key) => (PLACEHOLDERS.includes(key) && values[key] !== undefined && values[key] !== null ? String(values[key]) : ''));
 }
 
-module.exports = { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, renderConflictPrompt };
+// Appended (never inserted) to the prompt when a person delegated a decision the model had refused to take, or
+// answered its questions. The rest of the prompt stays as it is.
+const DELEGATED_DECISION = `## DELEGATED_DECISION
+The human delegated this decision to you. You must return status "resolved" (confidence "high" or "medium") with a complete file; answer "needs_dependency" only if a symbol the task needs is defined nowhere in the source tip, and "needs_human" only if you cannot produce any file. Decide with these principles:
+1. Intent over literal hunks: the task's hunks (the RAW DIFFS of the providing commits in COMMIT_DELTA and the source TIP version in THEIRS) may not apply literally; port what they MEAN onto OURS.
+2. OURS is the base's truth: keep everything that exists only in OURS (newer constructors, redirects, permissions, imports, timezone settings). Never delete OURS-only behaviour because the commit never saw it.
+3. Carry everything the task's own code needs from this file: constants (for example Roles::EXECUTIVE_ACCOUNT), bindings, schedule lines, routes, menu entries, view includes, config keys; check OWNED_FILES references.
+4. Never import other tasks' code (other bindings, other modules' routes or menu items), even if THEIRS has it.
+5. Two independently evolved versions (add/add): keep OURS and port the task's rules.
+6. Adapt to the base: schema (columns the base lacks), framework and library versions, existing helpers; prefer a framework-free alternative over a new platform requirement.
+7. Smallest change: no refactor, no reformat, no new features; keep the file's style.
+8. Record every judgement call in "assumptions": [ { "what": "...", "why": "...", "risk": "..." } ] and what a reviewer must verify in "verify": [ "..." ]. These two fields are added to the JSON object in this mode.`;
+
+// `humanAnswer`: what the person answered to the model's questions; `feedback`: why the previous answer was rejected
+function renderDecisivePrompt(values, { decisive = true, humanAnswer = null, feedback = '' } = {}) {
+  let text = renderConflictPrompt(values);
+  if (humanAnswer) text += `\n\n## HUMAN_ANSWER\nThe human answered your questions. Treat this as authoritative and apply it:\n${humanAnswer}`;
+  if (decisive) text += `\n\n${DELEGATED_DECISION}`;
+  if (feedback) text += `\n\n## PREVIOUS ANSWER REJECTED\n${feedback}`;
+  return text;
+}
+
+module.exports = { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, DELEGATED_DECISION, renderConflictPrompt, renderDecisivePrompt };

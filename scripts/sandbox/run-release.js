@@ -28,6 +28,9 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--dry-run') options.dryRun = true;
   else if (arg === '--by-commits') options.byCommits = true;
   else if (arg === '--keep-on-conflict') options.keepOnConflict = true;
+  else if (arg === '--ai-decide') options.aiDecide = true;
+  else if (arg === '--no-ai-decide') options.aiDecide = false;
+  else if (arg === '--accept-ai-decisions') options.acceptAiDecisions = true;
   else if (arg === '--no-keep-on-conflict') options.keepOnConflict = false;
   else if (arg === '--no-closure') options.closure = false;
   else if (arg === '--ai-resolve') options.aiResolve = true;

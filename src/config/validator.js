@@ -58,7 +58,7 @@ function validateConfig(config, source = 'configuration') {
     expect(ai.apiKey, 'ai.apiKey', isString, 'a string');
     expect(ai.model, 'ai.model', isString, 'a string');
     expect(ai.baseURL, 'ai.baseURL', isString, 'a string');
-    for (const key of ['maxConflictFiles', 'maxConflictFileBytes', 'maxConflictCalls']) {
+    for (const key of ['maxConflictFiles', 'maxConflictFileBytes', 'maxConflictCalls', 'maxDecisiveCalls']) {
       expect(ai[key], `ai.${key}`, v => Number.isInteger(v) && v >= 0, 'a non-negative integer');
     }
     expect(ai.acknowledgedProvider, 'ai.acknowledgedProvider', isString, 'a string');

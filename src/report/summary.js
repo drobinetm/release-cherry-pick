@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const logger = require('../utils/logger');
-const { listAiFiles, buildAiReportSection } = require('./ai-report');
+const { listAiFiles, buildAiReportSection, buildAiDecidedSection } = require('./ai-report');
 
 function generateSummary(releaseStatus, outputPath = null) {
   const summary = releaseStatus.getSummary();
@@ -68,7 +68,7 @@ function generateMarkdownSummary(releaseStatus) {
     const statusIcon = { PROCEDE: '✅', 'RESOLVED-BY-AI': '🤖', CONFLICT: '⚠️', SKIPPED: 'ℹ️', BLOCKED: '⛔' }[result.status] || '❌';
     markdown += `### ${statusIcon} ${result.taskId}\n\n`;
     markdown += `- **Branch:** ${result.branch}\n`;
-    markdown += `- **Status:** ${result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : result.status}\n`;
+    markdown += `- **Status:** ${result.status === 'CONFLICT' && result.needsHuman ? 'CONFLICT (needs human)' : (result.status === 'RESOLVED-BY-AI' && (result.aiResolved || []).some(entry => entry.files.some(file => file.decisive)) ? 'RESOLVED-BY-AI (decided)' : result.status)}\n`;
 
     if (result.mrLink) {
       markdown += `- **MR:** [View MR](${result.mrLink})\n`;
@@ -108,6 +108,10 @@ function generateMarkdownSummary(releaseStatus) {
     const aiSection = buildAiReportSection(result.aiResolved, '####');
     if (aiSection) {
       markdown += `${aiSection}\n`;
+    }
+    const decidedSection = buildAiDecidedSection(result.aiResolved, '####');
+    if (decidedSection) {
+      markdown += `${decidedSection}\n`;
     }
   }
 

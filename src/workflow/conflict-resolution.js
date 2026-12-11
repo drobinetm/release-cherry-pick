@@ -5,7 +5,7 @@ const fs = require('fs');
 const { execFile } = require('child_process');
 const logger = require('../utils/logger');
 const { getDefaultConfig } = require('../config/defaults');
-const { renderConflictPrompt } = require('../ai/conflict-prompt');
+const { renderConflictPrompt, renderDecisivePrompt } = require('../ai/conflict-prompt');
 const {
   parseModelResponse,
   evaluateModelResult,
@@ -17,7 +17,7 @@ const { listUnmergedFiles, buildConflictInput, isBinary } = require('../git/conf
 // The defaults live in config/defaults.js only
 const DEFAULT_LIMITS = (() => {
   const ai = getDefaultConfig().ai;
-  return { maxFiles: ai.maxConflictFiles, maxFileBytes: ai.maxConflictFileBytes, maxCalls: ai.maxConflictCalls };
+  return { maxFiles: ai.maxConflictFiles, maxFileBytes: ai.maxConflictFileBytes, maxCalls: ai.maxConflictCalls, maxDecisiveCalls: ai.maxDecisiveCalls };
 })();
 const VERIFY_TIMEOUT_MS = 60000;
 
@@ -26,7 +26,8 @@ function limitsFromConfig(config) {
   return {
     maxFiles: Number.isInteger(ai.maxConflictFiles) ? ai.maxConflictFiles : DEFAULT_LIMITS.maxFiles,
     maxFileBytes: Number.isInteger(ai.maxConflictFileBytes) ? ai.maxConflictFileBytes : DEFAULT_LIMITS.maxFileBytes,
-    maxCalls: Number.isInteger(ai.maxConflictCalls) ? ai.maxConflictCalls : DEFAULT_LIMITS.maxCalls
+    maxCalls: Number.isInteger(ai.maxConflictCalls) ? ai.maxConflictCalls : DEFAULT_LIMITS.maxCalls,
+    maxDecisiveCalls: Number.isInteger(ai.maxDecisiveCalls) ? ai.maxDecisiveCalls : DEFAULT_LIMITS.maxDecisiveCalls
   };
 }
 
@@ -95,7 +96,7 @@ const needsHuman = (reason, extra = {}) => ({ resolved: false, kind: 'needs_huma
 // deterministic orphan check, one provider call, strict acceptance, then write + stage + verify.
 // Returns { entry } when the file is done, or { stop } with the result of the whole step (needs_human /
 // needs_dependency). Shared by the commit-by-commit flow and the snapshot strategy.
-async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '' }) {
+async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '', decisive = false, humanAnswer = null, feedback = '' }) {
   const label = filePath;
   const file = { path: filePath };
   const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
@@ -128,9 +129,18 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   if (budget.calls >= limits.maxCalls) {
     return { stop: needsHuman(`the limit of ${limits.maxCalls} AI calls per run was reached`, { files: done }) };
   }
+  if (decisive) {
+    // A person delegated the decision: these calls have a limit of their own
+    const max = Number.isInteger(limits.maxDecisiveCalls) ? limits.maxDecisiveCalls : DEFAULT_LIMITS.maxDecisiveCalls;
+    budget.decisive = budget.decisive || 0;
+    if (budget.decisive >= max) {
+      return { stop: needsHuman(`the limit of ${max} decisive AI calls per run was reached`, { files: done }) };
+    }
+    budget.decisive++;
+  }
   budget.calls++;
-  logger.info(`Asking the AI to resolve ${label}${what ? ` (${what})` : ''}...`);
-  const answer = await callProvider(complete, renderConflictPrompt(input.values));
+  logger.info(`Asking the AI to ${decisive ? 'decide' : 'resolve'} ${label}${what ? ` (${what})` : ''}...`);
+  const answer = await callProvider(complete, decisive || humanAnswer || feedback ? renderDecisivePrompt(input.values, { decisive, humanAnswer, feedback }) : renderConflictPrompt(input.values));
   if (answer.error) {
     return { stop: needsHuman(`the AI provider failed: ${answer.error}`, { files: done }) };
   }
@@ -139,7 +149,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   if (parsed.error) {
     return { stop: needsHuman(`invalid AI answer for ${label}: ${parsed.error}`, { files: done }) };
   }
-  const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours });
+  const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours }, { decisive });
 
   if (verdict.outcome === 'needs_dependency') {
     return {
@@ -168,7 +178,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
 
   if (verdict.action === 'drop') {
     await git.raw(['rm', '-f', '--', file.path]);
-    return { entry: { path: file.path, action: 'drop', report: verdict.report } };
+    return { entry: { path: file.path, action: 'drop', report: verdict.report, decisive } };
   }
 
   fs.writeFileSync(target, verdict.content, 'utf8');
@@ -179,7 +189,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
       return { stop: needsHuman(`the verify command "${check.command}" failed for ${label}${check.output ? `: ${check.output}` : ''}`, { files: done }) };
     }
   }
-  return { entry: { path: file.path, action: 'write', report: verdict.report } };
+  return { entry: { path: file.path, action: 'write', report: verdict.report, decisive } };
 }
 
 // Resolves the conflicts of `commits[index]`, which git left in progress, one file at a time:

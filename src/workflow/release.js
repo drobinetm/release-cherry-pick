@@ -30,6 +30,7 @@ const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig } = require(
 const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
+const { createDecisionHandlers } = require('./ai-decision-flow');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
@@ -530,16 +531,18 @@ async function runRelease(options = {}) {
           const applyByFiles = async () => {
             const useAi = aiGate.available && await aiGate.authorized();
             const resolveFile = useAi
-              ? ({ filePath, input, done }) => resolveFileWithAi({
+              ? ({ filePath, input, done, decisive, humanAnswer }) => resolveFileWithAi({
                 git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config),
-                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership'
+                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer
               })
               : null;
             const applied = await applyOwnership({
               git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
               baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile,
               // resolved files stay on the local branch unless the user said otherwise (--no-keep-on-conflict)
-              keepPartial: options.keepOnConflict !== false
+              keepPartial: options.keepOnConflict !== false,
+              // needs_human is not the end: the person may delegate the decision (only with the AI authorized)
+              ...(useAi ? createDecisionHandlers({ options, dryRun }) : {})
             });
             for (const item of applied.notApplicable || []) logger.warn(`hunk not applicable: ${item.commit.slice(0, 8)} ${item.file} — ${item.reason}`);
             if (applied.success) {
@@ -558,6 +561,7 @@ async function runRelease(options = {}) {
                 logger.warn(`${taskId}: needs a person: ${item.file} — ${item.reason}`);
                 for (const question of item.questions) logger.warn(`  ? ${question}`);
               }
+              if (applied.aborted) logger.warn(`${taskId}: aborted by the user`);
               if (applied.wiring.length > 0) releaseStatus.addNote(taskId, `Resolved by the AI${applied.partial ? ' and kept on the local release branch' : ''}: ${applied.wiring.join(', ')}`);
             }
             return {

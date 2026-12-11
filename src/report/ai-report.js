@@ -1,6 +1,7 @@
 'use strict';
 
 const AI_LABEL = 'ai-resolved';
+const AI_DECIDED_LABEL = 'ai-decided';
 
 // Files the AI actually changed (written or dropped); lock files kept as OURS are not its work
 const isAiFile = (file) => file.action === 'write' || file.action === 'drop';
@@ -46,4 +47,22 @@ function buildAiReportSection(aiResolved = [], heading = '###') {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { AI_LABEL, touchedByAi, listAiFiles, listKeptOursFiles, buildAiReportSection };
+// Files the model decided on its own after a person delegated the decision (--ai-decide / "resolve it yourself")
+const decidedFiles = (aiResolved = []) => aiResolved.flatMap(entry => entry.files.filter(file => file.decisive && isAiFile(file)));
+const hasDecided = (aiResolved = []) => decidedFiles(aiResolved).length > 0;
+
+// "AI decided" section: per file, the confidence, the judgement calls (assumptions) and what a reviewer must verify
+function buildAiDecidedSection(aiResolved = [], heading = '###') {
+  const files = decidedFiles(aiResolved);
+  if (files.length === 0) return '';
+  const lines = [`${heading} AI decided`, '', 'The AI could not settle these files on its own; a person delegated the decision. Review every one of them before merging.', ''];
+  for (const file of files) {
+    const report = file.report || {};
+    lines.push(`- \`${file.path}\` (confidence: ${report.confidence || 'n/a'})`);
+    for (const item of report.assumptions || []) lines.push(`  - assumption: ${item.what} — ${item.why} (risk: ${item.risk})`);
+    for (const item of report.verify || []) lines.push(`  - verify: ${item}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+module.exports = { AI_LABEL, AI_DECIDED_LABEL, hasDecided, buildAiDecidedSection, touchedByAi, listAiFiles, listKeptOursFiles, buildAiReportSection };

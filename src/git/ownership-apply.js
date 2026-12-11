@@ -110,7 +110,7 @@ async function findMissingConstants({ git, cwd, files }) {
 // resolved files are committed while the pending ones stay as on the base.
 // Returns { success, partial, files, wiring (merged by the AI), pending [{ file, reason, questions }], aiEntries,
 // notApplicable, reason, stop, owned, shared }.
-async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false }) {
+async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false, decide = null, confirmDecisions = null }) {
   const mergeBase = (await git.raw(['merge-base', sourceRef, `origin/${stagingBranch}`])).trim();
   const result = { success: false, partial: false, files: [], wiring: [], pending: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
   const conflicts = [];
@@ -199,6 +199,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     const subjects = closure && closure.entries ? closure.entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}  [${entry.reason}]`).join('\n') : '(ownership strategy: no commit list)';
     const onBase = closure && closure.alreadyOnBase && closure.alreadyOnBase.length > 0 ? closure.alreadyOnBase.map(item => `${item.hash.slice(0, 9)} ${item.subject}`).join('\n') : '(none)';
     const done = [];
+    const undecided = [];
 
     // Puts a file back as it is on the release branch
     const restore = async (item) => {
@@ -206,8 +207,8 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       else await git.raw(['checkout', 'HEAD', '--', item.file]);
     };
     // The AI answer must carry what the task's hunks promise: a "resolved" that silently drops them is not accepted
-    const resolveChecked = async (item, input) => {
-      let outcome = await resolveFile({ filePath: item.file, input, done });
+    const resolveChecked = async (item, input, mode = {}) => {
+      let outcome = await resolveFile({ filePath: item.file, input, done, ...mode });
       if (outcome.stop || !item.hunks || item.hunks.length === 0) return outcome;
       const check = () => {
         const written = path.resolve(cwd, item.file);
@@ -218,7 +219,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       const feedback = (items) => items.map(entry => `promised hunk ${entry.commit.slice(0, 9)} ${item.file} not present in the result: ${entry.missing.join(', ')}`).join('; ');
       await restore(item);
       input.values = { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` };
-      outcome = await resolveFile({ filePath: item.file, input, done });
+      outcome = await resolveFile({ filePath: item.file, input, done, ...mode });
       if (outcome.stop) return outcome;
       missing = check();
       if (missing.length === 0) return outcome;
@@ -272,12 +273,70 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
         // Not the end: the rest of the files still get their turn, and the person sees everything at once
         result.pending.push({ file: item.file, reason: outcome.stop.reason || "the AI could not merge the task's files", questions: outcome.stop.questions || [] });
         stops.push(outcome.stop);
+        if (outcome.stop.kind === 'needs_human') undecided.push({ item, input });
         continue;
       }
       done.push(outcome.entry);
       result.files.push({ path: item.file, action: outcome.entry.action });
       result.aiEntries.push(outcome.entry);
       result.wiring.push(item.file);
+    }
+
+    // A person may delegate what the model refused to decide: every pending file is shown at once, then each one
+    // is decided by the model (with its own checks and one retry), answered by the person, left, or the task aborted
+    if (undecided.length > 0 && decide) {
+      const choices = await decide(undecided.map(({ item }) => {
+        const pending = result.pending.find(entry => entry.file === item.file);
+        return { file: item.file, reason: pending.reason, questions: pending.questions };
+      }));
+      for (const { item, input } of undecided) {
+        const choice = choices[item.file] || { mode: 'leave' };
+        if (choice.mode === 'abort') {
+          result.aborted = true;
+          result.reason = 'aborted by the user';
+          return result;
+        }
+        if (choice.mode !== 'decide' && choice.mode !== 'answer') continue;
+        const mode = choice.mode === 'decide' ? { decisive: true } : { humanAnswer: choice.answer };
+        input.values = { ...input.values };
+        const outcome = await resolveChecked(item, input, mode);
+        const pending = result.pending.find(entry => entry.file === item.file);
+        if (outcome.stop) {
+          pending.reason = outcome.stop.reason || pending.reason;
+          pending.questions = outcome.stop.questions && outcome.stop.questions.length > 0 ? outcome.stop.questions : pending.questions;
+          continue;
+        }
+        result.pending.splice(result.pending.indexOf(pending), 1);
+        done.push(outcome.entry);
+        result.files.push({ path: item.file, action: outcome.entry.action });
+        result.aiEntries.push(outcome.entry);
+        result.wiring.push(item.file);
+      }
+      stops.length = 0;
+      for (const pending of result.pending) stops.push({ resolved: false, kind: 'needs_human', reason: pending.reason, questions: pending.questions });
+    }
+  }
+
+  // ONE review of everything the model decided on its own, before the branch is finalised
+  const decided = result.aiEntries.filter(entry => entry.decisive);
+  if (decided.length > 0 && confirmDecisions) {
+    const reviews = [];
+    for (const entry of decided) {
+      const item = conflicts.find(candidate => candidate.file === entry.path);
+      const written = path.resolve(cwd, entry.path);
+      const finalContent = entry.action === 'drop' || !fs.existsSync(written) ? '' : fs.readFileSync(written, 'utf8');
+      reviews.push({ file: entry.path, report: entry.report, diff: unifiedDiff(cwd, item.release, finalContent) });
+    }
+    if (!(await confirmDecisions(reviews))) {
+      for (const entry of decided) {
+        const item = conflicts.find(candidate => candidate.file === entry.path);
+        if (item.release === null) await git.raw(['rm', '-f', '--ignore-unmatch', '--', entry.path]);
+        else await git.raw(['checkout', 'HEAD', '--', entry.path]);
+        result.pending.push({ file: entry.path, reason: 'the AI decision was not confirmed', questions: [] });
+        result.files = result.files.filter(file => file.path !== entry.path);
+        result.wiring = result.wiring.filter(file => file !== entry.path);
+      }
+      result.aiEntries = result.aiEntries.filter(entry => !entry.decisive);
     }
   }
 

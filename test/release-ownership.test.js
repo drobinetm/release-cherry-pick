@@ -86,7 +86,7 @@ test('E: a file the task adds that the release branch also has with other conten
   const fx = bothAddedFixture();
   try {
     const question = 'report.conf exists on staging with retention=30; keep it or replace it with the task\'s version?';
-    const { code, out, aiRequests } = run(fx, [answers.needsHuman('report.conf', [question])]);
+    const { code, out, aiRequests } = run(fx, [answers.needsHuman('report.conf', [question])], ['--no-ai-decide']);
     assert.equal(code, 0, out);
     assert.match(out, /CONFLICT \(needs human\)/);
     assert.ok(out.includes(question));
@@ -147,7 +147,7 @@ const localReleases = (fx) => fx.localBranches().filter(name => name.startsWith(
 test('G: every file gets its turn: the resolved one is kept on the local branch, the pending one is listed apart, nothing is pushed', () => {
   const fx = twoConflictsFixture();
   try {
-    const { code, out, aiRequests } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--keep-on-conflict']);
+    const { code, out, aiRequests } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--keep-on-conflict', '--no-ai-decide']);
     assert.equal(code, 0, out);
     assert.equal(aiRequests.length, 2, 'the needs_human of one file does not stop the other');
     assert.match(out, /resolved by the AI: a\.conf/);
@@ -166,7 +166,7 @@ test('G: every file gets its turn: the resolved one is kept on the local branch,
 test('G: --no-keep-on-conflict deletes the local branch as before', () => {
   const fx = twoConflictsFixture();
   try {
-    const { code, out } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--no-keep-on-conflict']);
+    const { code, out } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--no-keep-on-conflict', '--no-ai-decide']);
     assert.equal(code, 0, out);
     assert.deepEqual(localReleases(fx), []);
   } finally {
