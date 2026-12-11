@@ -4,6 +4,8 @@
 // cannot run commands, it receives everything in the INPUT block and answers with one JSON object.
 // Do not reword it: its rules were validated against real conflicting releases. {{placeholders}}
 // are filled per conflicted file by renderConflictPrompt().
+const { RELEASE_RULES } = require('./release-rules');
+
 const BASE_PROMPT = `You are a senior release engineer resolving ONE git cherry-pick conflict for ONE file. You cannot run commands: you receive everything you need in the INPUT block and you answer with a single JSON object (see OUTPUT). Nothing else.
 
 ## Situation
@@ -106,6 +108,10 @@ PROJECT_CONVENTIONS (from AGENTS.md / CLAUDE.md when present, else empty):
 // line is found in BASE_PROMPT and `add` goes right after it (a block before `before`). Everything
 // else is untouched, so BASE_PROMPT stays comparable with the validated bundles.
 const INSERTIONS = [
+  {
+    before: '## OUTPUT (JSON only, no markdown fences, no prose outside the JSON)',
+    add: `## RELEASE RULES (lessons from real releases)\n${RELEASE_RULES.map(rule => `- ${rule}`).join('\n')}\n\n`
+  },
   {
     after: '- If OURS already contains the intent of a hunk (same behaviour, maybe different shape), keep OURS and do not duplicate it.',
     add: '\n- A commit listed in TASK_CLOSURE belongs to the task even if its message has no task id. Never treat OURS as incomplete just because the task id is missing from a commit; do not copy THEIRS code that is not in the delta or not required by a closure commit.'

@@ -146,3 +146,31 @@ test('a tagged commit whose subject starts like a style commit is real work and 
     fx.cleanup();
   }
 });
+
+test('an untagged commit that adds an @include\'d view is picked by the closure, and parity fails if it is left out', async () => {
+  const { fx, c, git } = scenario({ missingPartial: false });
+  try {
+    const closure = await computeTaskClosure({ git, sourceRef: 'origin/feature/PB-9-x', stagingBranch: 'staging', taskId: 'PB-9', seeds: [{ hash: c.tagged, message: '[PB-9] dashboard' }] });
+    const partial = closure.entries.find(entry => entry.hash === c.styles);
+    assert.ok(partial, 'the commit that adds _styles.blade.php (no task ID) belongs to the task');
+    assert.match(partial.detail, /adds resources\/views\/kpi\/inc\/_styles\.blade\.php, referenced by resources\/views\/kpi\/show\.blade\.php/);
+
+    const { checkTreeParity } = require('../src/git/parity');
+    const parityOf = (release, selectedHashes) => checkTreeParity({ git, releaseBranch: release, sourceRef: 'origin/feature/PB-9-x', stagingBranch: 'staging', selectedHashes });
+
+    // Only the tagged commit: the page includes a partial that does not exist -> the check fails
+    fx.git('checkout', '-q', '-b', 'release/tagged-only', 'staging');
+    fx.git('cherry-pick', c.engine, c.tagged);
+    const incomplete = await parityOf('release/tagged-only', [c.tagged]);
+    assert.ok(incomplete.missingReferences.some(ref => ref.kind === 'view' && ref.name === 'kpi.inc._styles'), 'the left-out partial is reported');
+
+    // The closure: everything the page needs is there
+    fx.git('checkout', '-q', 'staging');
+    fx.git('checkout', '-q', '-b', 'release/closure', 'staging');
+    fx.git('cherry-pick', ...closure.entries.map(entry => entry.hash));
+    const complete = await parityOf('release/closure', closure.entries.map(entry => entry.hash));
+    assert.deepEqual(complete.missingReferences, []);
+  } finally {
+    fx.cleanup();
+  }
+});

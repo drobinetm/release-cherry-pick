@@ -41,6 +41,20 @@ After a successful series, `processTask` runs (not for `--list-branches`): `git/
 
 When `resolveCommitConflicts` returns `needs_dependency` (pre-check all-orphan, or the model with `missing_symbols`/`needs_commits`; the result also carries `missingFiles`, `orphan` and `file`), `processTask` calls `workflow/missing-commits-flow.js#resolveMissingCommits` **before** the task-level dependency flow: `git/missing-commits.js` turns the result into needs (`collectNeeds`: path / PSR-4 symbol / orphan anchor line within its file), finds the oldest range commit that ADDED each path (or `-S` for symbols/lines), and re-runs `computeTaskClosure` with those commits as explicit seeds so their own prerequisites come along (reason `needed-by`). One question per task (`state.decision` is reused), `--with-dependencies`=yes, `--no-dependencies`=no; accepted → `addCommits`, discard the local attempt and `continue` the retry loop (max 3 rounds); declined → BLOCKED; nothing found → falls through to `resolveDependencies` and finally BLOCKED with the missing symbols. Tests: `test/missing-commits.test.js`.
 
+## Release rules (lessons from a real incomplete release)
+
+- A tag is a hint, not completeness: a commit belongs to the task if its message carries the task ID or the task's code depends on it. Build the closure by file history; the commit that added a referenced file belongs to the task.
+- Look for an existing release branch or MR of the task before building one: the team's branch may be the right base.
+- Green tests do not prove completeness: compare the release with the source tip (parity) and check that the views, classes and config files the included files reference exist.
+- staging is not develop: compare the database schema and adapt the queries to the columns the base has, instead of copying develop's.
+- In shared files carry only the task's own hunks; other tasks' constructor parameters, bindings and permissions leak otherwise.
+- Never discard behaviour that exists only in OURS (extra redirects, permission checks, imports) because the commit deleted something it never saw: return needs_human.
+- Sort inputs before comm or join, and do not use loose regexes (role also matches Controller).
+- Never claim something was delivered or applied without checking the real state.
+- Ask before a force-push, before retargeting MRs, or before anything that was not requested.
+
+These are also in `AGENTS.md`, `src/ai/release-rules.js` and the "RELEASE RULES" block of the conflict prompt (an exact insertion over `BASE_PROMPT`); `test/release-rules.test.js` keeps all four identical. The checks that implement them: existing-release preflight, commit closure, patch-id dedupe, missing-commit search, tree parity + referenced files, schema warning, snapshot strategy (each has its own section here).
+
 ## Existing release preflight
 
 `workflow/existing-release-flow.js` (`checkExistingRelease`, injectable `lookups`/`ask`) runs at the start of `processTask` (before commits are chosen): `git/existing-release.js` lists `origin/<release prefix>*<ID>*` (case-insensitive, lookbehind/lookahead so `PB-T14801` isn't `PB-T1480`), `gitlab/client.js#findMergeRequestsForTask` (token required; opened + merged, filtered by `matchesTask` on source branch/title) adds MRs. Answers: `abort` (`SKIPPED`, reason in the summary), `use:<branch>` (`baseOwner`-like: `stacked` entry + `base`; `createReleaseBranch` uses the local branch if it exists, else `origin/<branch>` via `checkoutBranch`; `discardReleaseBranch` leaves a remote-only base detached instead of creating a tracking branch) or `continue`; `--ignore-existing` skips the question. Tests: `test/existing-release.test.js`.
