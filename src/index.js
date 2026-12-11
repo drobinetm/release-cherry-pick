@@ -31,6 +31,7 @@ program
   .option('--accept-tree-differences', 'Release even when the release branch differs from the source branch in files with no explanation (hunks may be missing), instead of asking')
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
+  .option('--dry-run', 'Do everything locally (branches, cherry-picks, AI conflict resolution, checks, reports) but never push and never create a merge request; prints what would have been pushed')
   .option('--closure-all', 'Include in the closure the commits that only share hub or shared files with the task, and the other tasks\' commits, instead of leaving them off')
   .option('--no-closure', 'Release only the commits that carry the task ID (and the ones given by hash), without adding the commits the task\'s code depends on')
   .option('--ai-resolve', 'When a cherry-pick conflicts, let the configured AI provider try to resolve it (sends the SOURCE CODE of the conflicted files to the provider) without asking; needs ai.enabled with a provider, model and key')

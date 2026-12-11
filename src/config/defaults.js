@@ -46,6 +46,8 @@ const defaultConfig = {
   },
   release: {
     autoCreateMR: true,
+    // Do everything locally but never push nor open a merge request (also --dry-run)
+    dryRun: false,
     mrTitleFormat: '[{taskId}] {description}',
     // GitLab usernames, picked from the real project members in the setup wizard
     defaultReviewers: [],

@@ -92,6 +92,7 @@ node src/index.js release --branches PB-123 --ignore-existing
 
 # Include the commits that only share hub or shared files with the task, and other tasks' commits
 node src/index.js release --branches PB-123 --closure-all
+node src/index.js release --branches PB-123 --dry-run   # everything locally: nothing is pushed, no MR is created
 
 # Only the commits that carry the task ID, without growing them into the task's closure
 node src/index.js release --branches PB-123 --no-closure
@@ -260,6 +261,7 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
   },
   "release": {
     "autoCreateMR": true,
+    "dryRun": false,
     "mrTitleFormat": "[{taskId}] {description}",
     "defaultReviewers": [],
     "defaultAssignees": [],

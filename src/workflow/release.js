@@ -93,15 +93,19 @@ async function runRelease(options = {}) {
   // May the AI try to resolve cherry-pick conflicts? (--ai-resolve / --no-ai-resolve, else asked once)
   const aiGate = await createAiConflictGate({ options, config });
 
+  // Dry run: everything happens locally; nothing is pushed and no MR is created (--dry-run or release.dryRun)
+  const dryRun = Boolean(options.dryRun || config.release.dryRun);
+  if (dryRun) logger.warn('Dry run: branches are created locally, but nothing is pushed and no merge request is opened.');
+
   // Preflight: make sure we have a valid GitLab token before doing any GitLab work
-  if (config.release.autoCreateMR) {
+  if (config.release.autoCreateMR && !dryRun) {
     await gitlab.ensureAuthenticated(config);
   }
 
   // If a GitLab token is configured (or entered just above), reuse it to authenticate git
   // fetch/pull/push against origin too, so an HTTPS remote doesn't prompt for a username/password
   // on every git operation for the rest of this run.
-  await configureGitCredentials(config);
+  if (!dryRun) await configureGitCredentials(config);
 
   // Release checks out and pulls the staging branch, so make sure it exists before touching anything
   await assertStagingBranchExists(config.git.stagingBranch);
@@ -430,7 +434,9 @@ async function runRelease(options = {}) {
             // it's only a reserved name for this task — and the MR is opened straight from the
             // original source branch into staging, so GitLab (not this tool) does the actual merge.
             let mrLink = null;
-            if (config.release.autoCreateMR) {
+            if (dryRun) {
+              logger.info(`dry run: would push ${releaseBranch.branch} and open MR to ${stagingBranch}`);
+            } else if (config.release.autoCreateMR) {
               try {
                 await pushBranch(releaseBranch.branch);
                 unfinishedBranch = null;
@@ -694,7 +700,9 @@ async function runRelease(options = {}) {
           // Create MR if configured: stacked releases target their dependency's release branch
           // (GitLab retargets it to staging when that MR is merged and its branch removed)
           let mrLink = null;
-          if (config.release.autoCreateMR) {
+          if (dryRun) {
+            logger.info(`dry run: would push ${releaseBranch.branch} and open MR to ${base || stagingBranch}`);
+          } else if (config.release.autoCreateMR) {
             try {
               await pushBranch(releaseBranch.branch);
               // Pushed: from here on the branch is kept even if interrupted

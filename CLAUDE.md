@@ -13,6 +13,7 @@ This file gives Claude Code context on the `release-cherry-pick` repository.
 ## Commands
 
 - `release-cherry-pick release [-f <file> | -b <branches>]` → `runRelease()` in `src/workflow/release.js`. Resolves branches from a file, a CLI list, or interactively, then per branch: create release branch from staging → cherry-pick commits → (if `config.release.autoCreateMR`) push, select a reviewer, and create a GitLab MR via the REST API.
+- `release --dry-run` (or `release.dryRun: true`): everything runs locally (branch, cherry-pick/snapshot, AI conflict resolution, checks, reports) but `pushBranch`, `createMR` and the GitLab/credential preflight are skipped; it logs `dry run: would push <branch> and open MR to <target>`. `test/dry-run.test.js` asserts no push and no MR call. Use it (or a throwaway clone whose origin is a local bare repo, `autoCreateMR: false`, no token) whenever a real repository is only a test case.
 - `release-cherry-pick config [--init | --show]` → `setupWizard()` (Inquirer) or `loadConfig()`, both in `src/config/`.
 
 ## Architecture (`src/`)
