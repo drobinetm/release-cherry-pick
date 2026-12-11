@@ -27,6 +27,8 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--closure-all') options.closureAll = true;
   else if (arg === '--dry-run') options.dryRun = true;
   else if (arg === '--by-commits') options.byCommits = true;
+  else if (arg === '--keep-on-conflict') options.keepOnConflict = true;
+  else if (arg === '--no-keep-on-conflict') options.keepOnConflict = false;
   else if (arg === '--no-closure') options.closure = false;
   else if (arg === '--ai-resolve') options.aiResolve = true;
   else if (arg === '--no-ai-resolve') options.aiResolve = false;

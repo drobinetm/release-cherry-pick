@@ -2,8 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readBlob, findOrphanHunks, describeOrphans } = require('./conflict-context');
-const { applyHunk } = require('./hunks');
+const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths } = require('./conflict-context');
+const { applyHunk, added } = require('./hunks');
+const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = require('./ownership');
+const { needsHuman } = require('../workflow/conflict-resolution');
 const { merge3, unifiedDiff, isInside, isBinary } = require('./snapshot');
 const { GitError } = require('../utils/errors');
 
@@ -53,10 +55,64 @@ function writeFile(cwd, file, content) {
   fs.writeFileSync(target, content, 'utf8');
 }
 
-// `git` is on the release branch. Returns { success, files, wiring, aiEntries, reason, stop, owned, shared }.
-async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null }) {
+// Words that say nothing about whether a hunk made it into an answer
+const COMMON = new Set(['return', 'public', 'private', 'protected', 'static', 'function', 'class', 'const', 'array', 'string', 'false', 'foreach', 'while', 'elseif', 'throw', 'namespace', 'extends', 'implements', 'interface', 'abstract', 'final', 'readonly', 'global', 'include', 'require', 'endif', 'endforeach', 'isset', 'empty']);
+
+// What a hunk brings that OURS lacks: identifiers (constants, classes, methods, route/view names, config keys) and
+// strings of 12+ characters from its added lines. A hunk whose additions are all already in OURS promises nothing.
+function promisedIdentifiers(hunk, ours) {
+  const text = String(ours === null || ours === undefined ? '' : ours);
+  const present = new Set(text.match(/[A-Za-z_][\w.-]*/g) || []);
+  const ids = new Set();
+  for (const line of added(hunk)) {
+    for (const match of line.match(/[A-Za-z_][\w.-]{4,}/g) || []) {
+      const token = match.replace(/[.-]+$/, '');
+      if (token.length >= 5 && !COMMON.has(token.toLowerCase()) && !present.has(token)) ids.add(token);
+    }
+    for (const match of line.matchAll(/['"]([^'"\n]{12,})['"]/g)) if (!text.includes(match[1])) ids.add(match[1]);
+  }
+  return [...ids].slice(0, 12);
+}
+
+// Promised hunks whose identifiers are not in `content`: [{ commit, header, missing }]
+function missingPromised(hunks, content, ours) {
+  const text = content === null ? '' : String(content);
+  return hunks.map(entry => ({ commit: entry.commit, header: entry.hunk.header, missing: promisedIdentifiers(entry.hunk, ours).filter(id => !text.includes(id)) }))
+    .filter(item => item.missing.length > 0);
+}
+
+// Class constants (Roles::EXECUTIVE_ACCOUNT) the written files use that the class in the release tree does not define
+async function findMissingConstants({ git, cwd, files }) {
+  const psr4 = await readPsr4Map(git, 'HEAD');
+  const missing = new Map();
+  for (const file of files) {
+    if (!file.endsWith('.php')) continue;
+    const absolute = path.resolve(cwd, file);
+    if (!fs.existsSync(absolute)) continue;
+    const content = fs.readFileSync(absolute, 'utf8');
+    const imports = importsOf(content);
+    const namespace = namespaceOf(content);
+    for (const { short, constant } of constantsIn(content)) {
+      const className = qualify(short, imports, namespace);
+      if (!className) continue;
+      const target = psr4Paths(className, psr4).find(candidate => fs.existsSync(path.resolve(cwd, candidate)));
+      if (!target) continue;
+      if (definesConstant(fs.readFileSync(path.resolve(cwd, target), 'utf8'), constant)) continue;
+      const key = `${className}::${constant}`;
+      if (!missing.has(key)) missing.set(key, { constant, className, target, usedBy: file });
+    }
+  }
+  return [...missing.values()];
+}
+
+// `git` is on the release branch. `resolveFile` is the AI step (null when it is not authorized). Every file is processed
+// even when one needs a person: the result lists what was resolved and what is pending, and with `keepPartial` the
+// resolved files are committed while the pending ones stay as on the base.
+// Returns { success, partial, files, wiring (merged by the AI), pending [{ file, reason, questions }], aiEntries,
+// notApplicable, reason, stop, owned, shared }.
+async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false }) {
   const mergeBase = (await git.raw(['merge-base', sourceRef, `origin/${stagingBranch}`])).trim();
-  const result = { success: false, files: [], wiring: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
+  const result = { success: false, partial: false, files: [], wiring: [], pending: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
   const conflicts = [];
 
   // What each file should look like for the task
@@ -99,8 +155,6 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           result.notApplicable.push({ commit: entry.commit, file, reason: step.reason });
         }
       }
-      // Never present a hunk that could not be located as "the task deletes the file": show the branch's version
-      if (synthetic === null && unapplied.length > 0) synthetic = await readBlob(git, sourceRef, file);
     }
 
     // Binary files can't be merged as text: take them whole only when the release has nothing of its own there
@@ -114,9 +168,17 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       continue;
     }
 
-    const merged = unapplied.length > 0 ? { content: synthetic, conflict: true } : merge3(cwd, release, baseContent, synthetic);
+    // Hunks that do not apply onto the branch point (they come from intermediate commits): the model gets the
+    // branch's tip version and the raw diffs of the providing commits, to port their intent onto OURS
+    if (kind === 'shared' && unapplied.length > 0) {
+      const tip = await readBlob(git, sourceRef, file);
+      conflicts.push({ file, kind, release, baseContent, synthetic: tip, marked: null, unapplied, hunks: target.hunks, rawDelta: true });
+      continue;
+    }
+
+    const merged = merge3(cwd, release, baseContent, synthetic);
     if (merged.conflict) {
-      conflicts.push({ file, kind, release, baseContent, synthetic, marked: unapplied.length > 0 || synthetic === null || release === null ? null : merged.content, unapplied, hunks: target.hunks });
+      conflicts.push({ file, kind, release, baseContent, synthetic, marked: synthetic === null || release === null ? null : merged.content, unapplied, hunks: target.hunks });
     } else if (merged.content === null) {
       if (release !== null) {
         await git.raw(['rm', '-f', '--', file]);
@@ -129,24 +191,52 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     }
   }
 
-  result.wiring = conflicts.map(item => item.file);
-  if (conflicts.length > 0) {
-    if (!resolveFile) {
-      result.reason = `${conflicts.length} file(s) changed on both sides or have hunks that do not apply, and need to be merged by hand or by the AI: ${result.wiring.join(', ')}`;
-      return result;
-    }
+  const stops = [];
+  if (conflicts.length > 0 && !resolveFile) {
+    for (const item of conflicts) result.pending.push({ file: item.file, reason: 'needs to be merged by hand or by the AI (changed on both sides, or hunks that do not apply)', questions: [] });
+  } else if (conflicts.length > 0) {
     const described = describeOwnership(ownership);
     const subjects = closure && closure.entries ? closure.entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}  [${entry.reason}]`).join('\n') : '(ownership strategy: no commit list)';
     const onBase = closure && closure.alreadyOnBase && closure.alreadyOnBase.length > 0 ? closure.alreadyOnBase.map(item => `${item.hash.slice(0, 9)} ${item.subject}`).join('\n') : '(none)';
     const done = [];
+
+    // Puts a file back as it is on the release branch
+    const restore = async (item) => {
+      if (item.release === null) await git.raw(['rm', '-f', '--ignore-unmatch', '--', item.file]);
+      else await git.raw(['checkout', 'HEAD', '--', item.file]);
+    };
+    // The AI answer must carry what the task's hunks promise: a "resolved" that silently drops them is not accepted
+    const resolveChecked = async (item, input) => {
+      let outcome = await resolveFile({ filePath: item.file, input, done });
+      if (outcome.stop || !item.hunks || item.hunks.length === 0) return outcome;
+      const check = () => {
+        const written = path.resolve(cwd, item.file);
+        return missingPromised(item.hunks, fs.existsSync(written) ? fs.readFileSync(written, 'utf8') : '', item.release);
+      };
+      let missing = check();
+      if (missing.length === 0) return outcome;
+      const feedback = (items) => items.map(entry => `promised hunk ${entry.commit.slice(0, 9)} ${item.file} not present in the result: ${entry.missing.join(', ')}`).join('; ');
+      await restore(item);
+      input.values = { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` };
+      outcome = await resolveFile({ filePath: item.file, input, done });
+      if (outcome.stop) return outcome;
+      missing = check();
+      if (missing.length === 0) return outcome;
+      await restore(item);
+      return { stop: needsHuman(feedback(missing), { files: done, file: item.file, questions: missing.map(entry => `Where should ${entry.missing.join(', ')} (hunk ${entry.header} of ${entry.commit.slice(0, 9)}) go in ${item.file}?`) }) };
+    };
+
     for (const item of conflicts) {
-      const delta = item.kind === 'addadd' ? hunksAsDelta(item.hunks, ownership.order) : unifiedDiff(cwd, item.baseContent, item.synthetic);
+      const raw = item.kind === 'addadd' || item.rawDelta;
+      const delta = raw ? hunksAsDelta(item.hunks, ownership.order) : unifiedDiff(cwd, item.baseContent, item.synthetic);
       const orphan = findOrphanHunks(delta, item.release);
       const what = item.kind === 'owned'
         ? 'owned file: the whole file belongs to the task, but the release branch also changed it'
         : item.kind === 'addadd'
           ? 'add/add (independent versions): the release branch and the task branch each introduced this file, there is no common BASE; THEIRS is the task branch tip version and the COMMIT DELTA is what the task\'s own commits changed in it'
-          : 'shared file: only the listed hunks belong to the task; THEIRS is the branch point plus those hunks alone';
+          : item.rawDelta
+            ? 'shared file: the task\'s hunks come from intermediate commits and do not apply literally; THEIRS is the task branch tip version (it also holds other work: carry over only the COMMIT DELTA) and the COMMIT DELTA is the raw diffs of the providing commits'
+            : 'shared file: only the listed hunks belong to the task; THEIRS is the branch point plus those hunks alone';
       const input = {
         ours: item.release,
         theirs: item.synthetic,
@@ -160,7 +250,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           commitSubject: `files of ${taskId} (file-ownership strategy)`,
           filePath: item.file,
           conflictType: item.kind === 'addadd' ? `add/add (independent versions) — ${what}` : `ownership: 3-way merge of the task's version of the file onto the release branch (${what})`,
-          commitMessage: `The files of ${taskId} are applied by ownership instead of commit by commit.${item.kind === 'addadd' ? ' This file was introduced independently on both sides (no BASE): keep what exists only in OURS and carry over only what the COMMIT DELTA adds.' : ''}${item.unapplied.length > 0 ? ` These hunks did not apply to the branch-point version: ${item.unapplied.join('; ')}.` : ''}`,
+          commitMessage: `The files of ${taskId} are applied by ownership instead of commit by commit.${item.kind === 'addadd' ? ' This file was introduced independently on both sides (no BASE): keep what exists only in OURS and carry over only what the COMMIT DELTA adds.' : ''}${item.rawDelta ? ' These hunks are the task\'s intent; they may not apply literally to OURS, so port what they do, do not return OURS unchanged.' : ''}${item.unapplied.length > 0 ? ` These hunks did not apply to the branch-point version: ${item.unapplied.join('; ')}.` : ''}`,
           commitDelta: delta,
           oursContent: item.release === null ? '(the file does not exist on the release branch)' : item.release,
           conflictedContent: item.marked === null ? '(no conflict markers: the file was added or deleted on one side, or a hunk did not apply)' : item.marked,
@@ -177,16 +267,40 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           conventions: ''
         }
       };
-      const outcome = await resolveFile({ filePath: item.file, input, done });
+      const outcome = await resolveChecked(item, input);
       if (outcome.stop) {
-        result.reason = outcome.stop.reason || "the AI could not merge the task's files";
-        result.stop = outcome.stop;
-        return result;
+        // Not the end: the rest of the files still get their turn, and the person sees everything at once
+        result.pending.push({ file: item.file, reason: outcome.stop.reason || "the AI could not merge the task's files", questions: outcome.stop.questions || [] });
+        stops.push(outcome.stop);
+        continue;
       }
       done.push(outcome.entry);
       result.files.push({ path: item.file, action: outcome.entry.action });
       result.aiEntries.push(outcome.entry);
+      result.wiring.push(item.file);
     }
+  }
+
+  if (result.pending.length > 0) {
+    result.stop = stops.find(stop => stop.kind === 'needs_dependency') || stops[0] || null;
+    result.reason = `${result.pending.length} file(s) need a person or more work: ${result.pending.map(item => item.file).join(', ')}`;
+    if (keepPartial && (await git.raw(['diff', '--cached', '--name-only'])).trim() !== '') {
+      await git.commit(`[${taskId}] files of the task (partial: ${result.pending.length} file(s) still pending)`);
+      result.partial = true;
+    }
+    return result;
+  }
+
+  // Every symbol the written files use must exist in the release tree (a constant defined in a hunk that did not come)
+  const missingConstants = await findMissingConstants({ git, cwd, files: result.files.filter(item => item.action !== 'delete').map(item => item.path) });
+  if (missingConstants.length > 0) {
+    result.reason = `missing on the release branch: ${missingConstants.map(item => `${item.className.split('\\').pop()}::${item.constant} (used by ${item.usedBy})`).join(', ')}`;
+    result.stop = {
+      resolved: false, kind: 'needs_dependency', reason: result.reason, questions: [],
+      missingSymbols: missingConstants.map(item => item.constant), missingFiles: [], needsCommits: [],
+      orphan: { total: 0, orphans: [] }, file: missingConstants[0].usedBy, files: []
+    };
+    return result;
   }
 
   const staged = (await git.raw(['diff', '--cached', '--name-only'])).trim();
@@ -213,6 +327,7 @@ function buildOwnershipReport(ownership, applied) {
     leftOut: ownership.leftOut.length,
     leftByReason,
     wiring: applied.wiring,
+    pending: (applied.pending || []).map(item => item.file),
     addAdd: [...(ownership.addAdd || [])],
     notApplicable: applied.notApplicable || [],
     warnings: ownership.warnings.map(item => `${item.file}: ${item.commit.slice(0, 8)} ${item.reason}`),
@@ -220,4 +335,4 @@ function buildOwnershipReport(ownership, applied) {
   };
 }
 
-module.exports = { applyOwnership, describeOwnership, buildOwnershipReport };
+module.exports = { applyOwnership, describeOwnership, buildOwnershipReport, promisedIdentifiers, missingPromised };

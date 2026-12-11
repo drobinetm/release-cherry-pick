@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { simpleGit } = require('simple-git');
@@ -252,6 +254,139 @@ test('an add/add file with no AI stops the task naming the file, and a file miss
     // the file is not on the tip of the source any more: reported, never silently dropped
     const gone = await applyOwnership({ git, cwd: fx.work, sourceRef: 'staging~1', stagingBranch: 'staging', taskId: 'PB-T1', ownership });
     assert.ok(gone.notApplicable.some(item => item.file === 'app/Sla.php' && /does not exist on the task branch tip/.test(item.reason)));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// (G) shared hunks that come from INTERMEDIATE commits and do not apply onto the branch point
+const ROLES = (extra = '') => `<?php\nnamespace App;\n\nclass Roles\n{\n    const ADMIN = 'admin';\n    const AGENT = 'agent';\n${extra}}\n`;
+function rolesScenario() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('base', { 'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/' } } }), 'app/Roles.php': ROLES() });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-T1-roles');
+  fx.commit('manager role', { 'app/Roles.php': ROLES("    const MANAGER = 'manager';\n") });
+  fx.commit('executive account role', { 'app/Roles.php': ROLES("    const MANAGER = 'manager';\n    const EXECUTIVE_ACCOUNT = 'executive_account';\n") });
+  const tagged = fx.commit('[PB-T1] dashboard for executives', { 'app/Kpi/Dash.php': '<?php\nnamespace App\\Kpi;\n\nuse App\\Roles;\n\nclass Dash\n{\n    public function role()\n    {\n        return Roles::EXECUTIVE_ACCOUNT;\n    }\n}\n' });
+  fx.push('feature/PB-T1-roles');
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('staging adds a supervisor', { 'app/Roles.php': ROLES("    const SUPERVISOR = 'supervisor';\n") });
+  fx.git('push', '-q', 'origin', 'staging');
+  return { fx, tagged, git: simpleGit(fx.work) };
+}
+const rolesOwnership = (git, tagged) => computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-roles', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [{ hash: tagged, message: '[PB-T1] dashboard for executives' }] });
+const applyRoles = (fx, git, ownership, extra) => applyOwnership({ git, cwd: fx.work, sourceRef: 'origin/feature/PB-T1-roles', stagingBranch: 'staging', taskId: 'PB-T1', ownership, ...extra });
+
+test('G: hunks that do not apply onto the branch point reach the model as raw diffs with the tip version, never an empty delta', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    assert.equal(ownership.shared.get('app/Roles.php').hunks.length, 1);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    let seen = null;
+    const result = await applyRoles(fx, git, ownership, { resolveFile: async ({ input }) => {
+      seen = input;
+      return { stop: { resolved: false, kind: 'needs_human', reason: 'x', questions: [] } };
+    } });
+    assert.equal(result.success, false);
+    assert.match(seen.delta, /# commit [0-9a-f]{9} executive account role/);
+    assert.match(seen.delta, /\+\s+const EXECUTIVE_ACCOUNT/);
+    assert.match(seen.values.theirsContent, /EXECUTIVE_ACCOUNT/, 'THEIRS is the branch tip version');
+    assert.match(seen.values.commitMessage, /task's intent; they may not apply literally/);
+    assert.equal(result.notApplicable.length, 1);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('G: an answer that drops a promised hunk is rejected, retried once with the feedback, and then left to a person', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const prompts = [];
+    // a model that says "resolved" keeping OURS and nothing of the task
+    const lazy = async ({ filePath, input }) => {
+      prompts.push(input.values.commitMessage);
+      fs.writeFileSync(path.join(fx.work, filePath), input.ours);
+      await git.raw(['add', filePath]);
+      return { entry: { action: 'write', file: filePath } };
+    };
+    const result = await applyRoles(fx, git, ownership, { resolveFile: lazy });
+    assert.equal(prompts.length, 2, 'one retry, no more');
+    assert.match(prompts[1], /YOUR PREVIOUS ANSWER WAS REJECTED: promised hunk [0-9a-f]{9} app\/Roles\.php not present in the result: .*EXECUTIVE_ACCOUNT/);
+    assert.equal(result.success, false);
+    assert.equal(result.pending.length, 1);
+    assert.match(result.pending[0].reason, /promised hunk .* not present in the result/);
+    assert.equal(fs.readFileSync(path.join(fx.work, 'app/Roles.php'), 'utf8'), fx.git('show', 'HEAD:app/Roles.php') + '\n', 'the file is back as on the release');
+
+    // a model that ports the intent is accepted on the retry
+    const good = async ({ filePath, input }) => {
+      const answer = prompts.length === 2 ? input.ours : input.ours.replace("const AGENT = 'agent';", "const AGENT = 'agent';\n    const EXECUTIVE_ACCOUNT = 'executive_account';");
+      prompts.push('x');
+      fs.writeFileSync(path.join(fx.work, filePath), answer);
+      await git.raw(['add', filePath]);
+      return { entry: { action: 'write', file: filePath } };
+    };
+    const second = await applyRoles(fx, git, ownership, { resolveFile: good });
+    assert.equal(second.success, true, second.reason);
+    assert.match(fx.git('show', 'HEAD:app/Roles.php'), /EXECUTIVE_ACCOUNT/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('G: every conflicted file is processed; the resolved ones are committed and the pending ones stay as on the base', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    fx.git('checkout', '-q', 'feature/PB-T1-roles');
+    fx.commit('[PB-T1] second shared file', { 'app/Other.php': '<?php\nclass Other {}\n' });
+    fx.push('feature/PB-T1-roles');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging has its own Other', { 'app/Other.php': '<?php\nclass Other { /* staging */ }\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    const ownership = await computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-roles', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [
+      { hash: tagged, message: '[PB-T1] dashboard' }, { hash: fx.git('rev-parse', 'origin/feature/PB-T1-roles'), message: '[PB-T1] second shared file' }
+    ] });
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const calls = [];
+    const resolveFile = async ({ filePath, input }) => {
+      calls.push(filePath);
+      if (filePath === 'app/Other.php') return { stop: { resolved: false, kind: 'needs_human', reason: 'both sides changed Other', questions: ['Which Other wins?'] } };
+      const fixed = input.ours.replace("const AGENT = 'agent';", "const AGENT = 'agent';\n    const EXECUTIVE_ACCOUNT = 'executive_account';");
+      fs.writeFileSync(path.join(fx.work, filePath), fixed);
+      await git.raw(['add', filePath]);
+      return { entry: { action: 'write', file: filePath } };
+    };
+    const result = await applyRoles(fx, git, ownership, { resolveFile, keepPartial: true });
+    assert.deepEqual(calls.sort(), ['app/Other.php', 'app/Roles.php'], 'the first needs_human does not stop the rest');
+    assert.equal(result.success, false);
+    assert.equal(result.partial, true);
+    assert.deepEqual(result.wiring, ['app/Roles.php']);
+    assert.deepEqual(result.pending.map(item => item.file), ['app/Other.php']);
+    assert.deepEqual(result.pending[0].questions, ['Which Other wins?']);
+    assert.match(fx.git('log', '-1', '--format=%s'), /partial: 1 file\(s\) still pending/);
+    assert.match(fx.git('show', 'HEAD:app/Roles.php'), /EXECUTIVE_ACCOUNT/);
+    assert.match(fx.git('show', 'HEAD:app/Other.php'), /staging/, 'the pending file is as on the base');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('G: after applying, a class constant an owned file uses must exist in the release tree, else the task needs the commit that defines it', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    ownership.shared.delete('app/Roles.php'); // the hunk that defines the constant never made it
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const result = await applyRoles(fx, git, ownership);
+    assert.equal(result.success, false);
+    assert.equal(result.stop.kind, 'needs_dependency');
+    assert.deepEqual(result.stop.missingSymbols, ['EXECUTIVE_ACCOUNT']);
+    assert.match(result.reason, /Roles::EXECUTIVE_ACCOUNT \(used by app\/Kpi\/Dash\.php\)/);
+    assert.equal(fx.git('rev-list', '--count', 'staging..release/PB-T1-roles'), '0', 'nothing is committed');
   } finally {
     fx.cleanup();
   }

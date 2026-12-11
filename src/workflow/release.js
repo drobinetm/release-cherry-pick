@@ -362,6 +362,20 @@ async function runRelease(options = {}) {
         // The commit-by-commit series failed: offer the final state of the task's files instead (see
         // git/snapshot.js). Returns a cherry-pick-like result when it worked, else null (the attempt
         // is left on the release branch for the caller to report and discard).
+        // A partial ownership release (some files resolved, some pending): keep the local branch for a person or a
+        // second run to finish? --keep-on-conflict / --no-keep-on-conflict, else asked (default yes). Never pushed.
+        const keepPartialBranch = async (result) => {
+          if (!result || !result.partial) return false;
+          let keep = options.keepOnConflict;
+          if (keep === undefined) {
+            ({ keepOnConflict: keep } = await inquirer.prompt([{
+              type: 'confirm', name: 'keepOnConflict', default: true,
+              message: `Keep the local branch ${createdBranch} with the files already resolved (nothing is pushed)?`
+            }]));
+          }
+          if (keep) logger.info(`${createdBranch} is kept locally with the resolved files; the pending ones are left as on ${base || stagingBranch}`);
+          return Boolean(keep);
+        };
         let snapshotTried = strategy === 'files';
         let ownershipPlan = null;
         let ownershipAsked = false;
@@ -523,7 +537,9 @@ async function runRelease(options = {}) {
               : null;
             const applied = await applyOwnership({
               git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
-              baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile
+              baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile,
+              // resolved files stay on the local branch unless the user said otherwise (--no-keep-on-conflict)
+              keepPartial: options.keepOnConflict !== false
             });
             for (const item of applied.notApplicable || []) logger.warn(`hunk not applicable: ${item.commit.slice(0, 8)} ${item.file} — ${item.reason}`);
             if (applied.success) {
@@ -535,9 +551,18 @@ async function runRelease(options = {}) {
               };
             }
             await git.raw(['reset', '--hard', 'HEAD']);
+            // What the AI settled and what still needs a person, shown apart (never "all unmerged")
+            if (applied.wiring.length > 0 || applied.pending.length > 0) {
+              logger.info(`${taskId}: resolved by the AI: ${applied.wiring.length ? applied.wiring.join(', ') : '(none)'}`);
+              for (const item of applied.pending) {
+                logger.warn(`${taskId}: needs a person: ${item.file} — ${item.reason}`);
+                for (const question of item.questions) logger.warn(`  ? ${question}`);
+              }
+              if (applied.wiring.length > 0) releaseStatus.addNote(taskId, `Resolved by the AI${applied.partial ? ' and kept on the local release branch' : ''}: ${applied.wiring.join(', ')}`);
+            }
             return {
-              success: false, commitsCherryPicked: 0, commitsAlreadyApplied: 0,
-              conflicts: [{ commit: 'ownership', files: applied.wiring, unmerged: [], resolution: applied.stop || null, reason: applied.reason }],
+              success: false, partial: applied.partial, commitsCherryPicked: 0, commitsAlreadyApplied: 0,
+              conflicts: [{ commit: 'ownership', files: applied.pending.map(item => item.file), unmerged: [], resolution: applied.stop || null, reason: applied.reason, questions: applied.pending.flatMap(item => item.questions) }],
               commits
             };
           };
@@ -576,9 +601,9 @@ async function runRelease(options = {}) {
                 break failure;
               }
               releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles, {
-                needsHuman: true, questions: aiOutcome.questions || [], reason: aiOutcome.reason
+                needsHuman: true, questions: [...new Set([...(aiOutcome.questions || []), ...cherryPickResult.conflicts.flatMap(c => c.questions || [])])], reason: aiOutcome.reason
               });
-              emptyBranches.push(createdBranch);
+              if (!(await keepPartialBranch(cherryPickResult))) emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               return outcome('CONFLICT', releaseBranch.branch);
             }
@@ -619,7 +644,7 @@ async function runRelease(options = {}) {
                 cherryPickResult = snapped;
                 break failure;
               }
-              emptyBranches.push(createdBranch);
+              if (!(await keepPartialBranch(cherryPickResult))) emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               if (aiOutcome && aiOutcome.kind === 'needs_dependency') {
                 // Depends on work that isn't on the release branch and can't be found: never stub it

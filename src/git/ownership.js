@@ -467,4 +467,4 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
 }
 
 module.exports = {
-  alreadyContains, computeOwnership, referencesInText, declaredClasses, definesConstant, constantsIn, classNamesIn };
+  alreadyContains, importsOf, namespaceOf, qualify, computeOwnership, referencesInText, declaredClasses, definesConstant, constantsIn, classNamesIn };

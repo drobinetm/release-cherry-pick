@@ -127,3 +127,49 @@ test('F: an add/add file reaches the AI with the add/add rule, the branch tip as
     fx.cleanup();
   }
 });
+
+// (G) two conflicting files: one resolved, one for a person. The branch keeps the resolved one, and the report separates them
+function twoConflictsFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('base', { 'a.conf': 'alpha=base\n', 'b.conf': 'bravo=base\n' });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-1-x');
+  fx.commit('[PB-1] both files', { 'a.conf': 'alpha=task\n', 'b.conf': 'bravo=task\n' });
+  fx.push('feature/PB-1-x');
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('staging moves both', { 'a.conf': 'alpha=staging\n', 'b.conf': 'bravo=staging\n' });
+  fx.git('push', '-q', 'origin', 'staging');
+  return fx;
+}
+const localReleases = (fx) => fx.localBranches().filter(name => name.startsWith('release/'));
+
+test('G: every file gets its turn: the resolved one is kept on the local branch, the pending one is listed apart, nothing is pushed', () => {
+  const fx = twoConflictsFixture();
+  try {
+    const { code, out, aiRequests } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--keep-on-conflict']);
+    assert.equal(code, 0, out);
+    assert.equal(aiRequests.length, 2, 'the needs_human of one file does not stop the other');
+    assert.match(out, /resolved by the AI: a\.conf/);
+    assert.match(out, /needs a person: b\.conf/);
+    assert.match(out, /\? Which bravo wins\?/);
+    assert.match(out, /CONFLICT \(needs human\)/);
+    assert.deepEqual(localReleases(fx), ['release/PB-1-x'], 'the branch is kept');
+    assert.deepEqual(fx.remoteBranches().filter(name => name.startsWith('release/')), [], 'never pushed');
+    assert.equal(fx.git('show', 'release/PB-1-x:a.conf'), 'alpha=staging+task');
+    assert.equal(fx.git('show', 'release/PB-1-x:b.conf'), 'bravo=staging', 'the pending file is as on the base');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('G: --no-keep-on-conflict deletes the local branch as before', () => {
+  const fx = twoConflictsFixture();
+  try {
+    const { code, out } = run(fx, [answers.resolved('a.conf', 'alpha=staging+task\n'), answers.needsHuman('b.conf', ['Which bravo wins?'])], ['--no-keep-on-conflict']);
+    assert.equal(code, 0, out);
+    assert.deepEqual(localReleases(fx), []);
+  } finally {
+    fx.cleanup();
+  }
+});
