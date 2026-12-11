@@ -29,6 +29,14 @@ function extractViewReferences(content) {
   return [...names];
 }
 
+// Blade components: <x-kpi-dashboard.kpi-card> -> a class (app/View/Components/KpiDashboard/KpiCard.php)
+// or an anonymous component view (resources/views/components/kpi-dashboard/kpi-card.blade.php)
+function extractComponentReferences(content) {
+  return [...new Set([...content.matchAll(/<x-([a-z0-9][a-z0-9.-]*)/g)].map(match => match[1]))];
+}
+
+const studly = (segment) => segment.split('-').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+
 function extractConfigReferences(content) {
   return [...new Set([...content.matchAll(CONFIG_PATTERN)].map(match => match[1]))];
 }
@@ -60,6 +68,18 @@ function referencesOf(filePath, content, psr4 = []) {
     });
   }
 
+  for (const name of extractComponentReferences(content)) {
+    const segments = name.split('.');
+    const viewPath = `components/${segments.join('/')}.blade.php`;
+    const classPath = `View/Components/${segments.map(studly).join('/')}.php`;
+    refs.push({
+      kind: 'component',
+      name,
+      expected: `resources/views/${viewPath}`,
+      satisfiedBy: (index) => index.hasSuffix(viewPath) || index.hasSuffix(classPath)
+    });
+  }
+
   for (const name of extractConfigReferences(content)) {
     refs.push({ kind: 'config', name, expected: `config/${name}.php`, satisfiedBy: (index) => index.has(`config/${name}.php`) });
   }
@@ -76,6 +96,7 @@ function referencesOf(filePath, content, psr4 = []) {
 }
 
 module.exports = {
+  extractComponentReferences,
   extractViewReferences,
   extractConfigReferences,
   pathIndex,

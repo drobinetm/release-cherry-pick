@@ -270,6 +270,8 @@ function describeClosure(closure) {
 }
 
 module.exports = {
+  DOC_FILE,
+  SCRATCH_FILE,
   DEFAULT_THRESHOLDS,
   loadRange,
   equivalentOnBase,

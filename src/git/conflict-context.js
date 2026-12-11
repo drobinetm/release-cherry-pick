@@ -143,36 +143,52 @@ function extractClassReferences(lines) {
   return [...refs];
 }
 
-// PSR-4 map of the release branch's composer.json: [{ prefix, dirs }], longest prefix first
+// PSR-4 maps of every composer.json of the tree at `rev` (the root one and those of nested packages,
+// e.g. packages/<name>/composer.json): [{ prefix, dirs }] with dirs relative to the repository root,
+// longest prefix first
 async function readPsr4Map(git, rev = 'HEAD') {
-  const raw = await readBlob(git, rev, 'composer.json');
-  if (!raw) return [];
-  let composer;
-  try {
-    composer = JSON.parse(raw);
-  } catch {
-    return [];
-  }
+  const names = await git.raw(['ls-tree', '-r', '--name-only', rev])
+    .then(out => out.split('\n').filter(name => /(^|\/)composer\.json$/.test(name) && !/(^|\/)(vendor|node_modules)\//.test(name)))
+    .catch(() => ['composer.json']);
   const map = [];
-  for (const section of [composer.autoload, composer['autoload-dev']]) {
-    const psr4 = section && section['psr-4'];
-    if (!psr4) continue;
-    for (const [prefix, dirs] of Object.entries(psr4)) {
-      map.push({ prefix, dirs: [].concat(dirs).map(dir => String(dir).replace(/\\/g, '/').replace(/\/+$/, '')) });
+  for (const name of names) {
+    const raw = await readBlob(git, rev, name);
+    if (!raw) continue;
+    let composer;
+    try {
+      composer = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const base = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '';
+    for (const section of [composer.autoload, composer['autoload-dev']]) {
+      const psr4 = section && section['psr-4'];
+      if (!psr4) continue;
+      for (const [prefix, dirs] of Object.entries(psr4)) {
+        map.push({
+          prefix,
+          dirs: [].concat(dirs).map(dir => {
+            const clean = String(dir).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+            return [base, clean].filter(Boolean).join('/');
+          })
+        });
+      }
     }
   }
   return map.sort((a, b) => b.prefix.length - a.prefix.length);
 }
 
-// Paths where `fqcn` would live according to the PSR-4 map ([] when no prefix matches)
+// Paths where `fqcn` would live according to the PSR-4 maps: every matching prefix counts (a nested
+// package's `ProBroker\\Core\\` and the root's `ProBroker\\` both claim it), longest first
 function psr4Paths(fqcn, map) {
+  const paths = [];
   for (const { prefix, dirs } of map) {
     if (fqcn.startsWith(prefix)) {
       const rest = fqcn.slice(prefix.length).replace(/\\/g, '/');
-      return dirs.map(dir => (dir ? `${dir}/${rest}.php` : `${rest}.php`));
+      for (const dir of dirs) paths.push(dir ? `${dir}/${rest}.php` : `${rest}.php`);
     }
   }
-  return [];
+  return paths;
 }
 
 async function treeFiles(git, rev) {
