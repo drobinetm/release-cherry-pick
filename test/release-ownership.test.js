@@ -100,3 +100,30 @@ test('E: a file the task adds that the release branch also has with other conten
     fx.cleanup();
   }
 });
+
+// (F) add/add through the real flow: the prompt carries the add/add rule and the 2-way input
+test('F: an add/add file reaches the AI with the add/add rule, the branch tip as THEIRS and the task delta', () => {
+  const fx = createFixture();
+  try {
+    fx.git('checkout', '-q', 'staging');
+    fx.branch('feature/PB-1-x');
+    fx.commit('sla (untagged)', { 'sla.conf': 'rule=pivots\n' });
+    fx.commit('[PB-1] incomplete pivots are within', { 'sla.conf': 'rule=pivots\nincomplete=Within\n' });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging sla', { 'sla.conf': 'timezone=America/Havana\nrule=staging\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    const merged = 'timezone=America/Havana\nrule=staging\nincomplete=Within\n';
+    const { code, out, aiRequests } = run(fx, [answers.resolved('sla.conf', merged)]);
+    assert.equal(code, 0, out);
+    assert.match(out, /add\/add\s+sla\.conf/);
+    assert.equal(fx.git('show', 'release/PB-1-x:sla.conf') + '\n', merged);
+    const prompt = aiRequests[0].messages[0].content;
+    assert.match(prompt, /ADD\/ADD: when the conflict type says add\/add/);
+    assert.match(prompt, /conflict type: add\/add \(independent versions\)/);
+    assert.match(prompt, /incomplete=Within/);
+    assert.doesNotMatch(prompt, /the task deletes the file/);
+  } finally {
+    fx.cleanup();
+  }
+});

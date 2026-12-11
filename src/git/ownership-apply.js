@@ -31,6 +31,21 @@ function describeOwnership(ownership) {
   };
 }
 
+// The task's own changes to a file as a unified-diff-like text (its hunks, grouped by commit in history order)
+function hunksAsDelta(hunks, order) {
+  const sorted = [...hunks].sort((x, y) => (order.get(x.commit) ?? 0) - (order.get(y.commit) ?? 0));
+  const out = [];
+  let current = null;
+  for (const entry of sorted) {
+    if (entry.commit !== current) {
+      out.push(`# commit ${entry.commit.slice(0, 9)} ${entry.subject}`);
+      current = entry.commit;
+    }
+    out.push(entry.hunk.header, ...entry.hunk.lines.map(line => `${line.type}${line.text}`));
+  }
+  return `${out.join('\n')}\n`;
+}
+
 function writeFile(cwd, file, content) {
   const target = path.resolve(cwd, file);
   if (!isInside(cwd, target)) throw new GitError(`Refusing to write ${file}: it resolves outside the repository`);
@@ -41,7 +56,7 @@ function writeFile(cwd, file, content) {
 // `git` is on the release branch. Returns { success, files, wiring, aiEntries, reason, stop, owned, shared }.
 async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null }) {
   const mergeBase = (await git.raw(['merge-base', sourceRef, `origin/${stagingBranch}`])).trim();
-  const result = { success: false, files: [], wiring: [], aiEntries: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
+  const result = { success: false, files: [], wiring: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
   const conflicts = [];
 
   // What each file should look like for the task
@@ -56,6 +71,17 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     const release = await readBlob(git, 'HEAD', file);
     let synthetic;
     let unapplied = [];
+
+    // ADD/ADD: the base and the branch each introduced the file (absent at the branch point), so there is no BASE
+    // to apply hunks on: a 2-way merge of the release version and the branch's tip version, for the AI or a person
+    if (kind === 'shared' && baseContent === null && release !== null && ownership.addAdd && ownership.addAdd.has(file)) {
+      const tip = await readBlob(git, sourceRef, file);
+      if (tip === null || tip === release) continue;
+      const marked = merge3(cwd, release, '', tip);
+      conflicts.push({ file, kind: 'addadd', release, baseContent: null, synthetic: tip, marked: marked.conflict ? marked.content : null, unapplied: [], hunks: target.hunks });
+      continue;
+    }
+
     if (kind === 'owned') {
       synthetic = await ownership.stateContent(file);
     } else {
@@ -64,8 +90,13 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       for (const entry of ordered) {
         const step = applyHunk(synthetic === null ? '' : synthetic, entry.hunk);
         if (step.applied) synthetic = step.content;
-        else unapplied.push(`${entry.hunk.header} of ${entry.commit.slice(0, 9)}: ${step.reason}`);
+        else {
+          unapplied.push(`${entry.hunk.header} of ${entry.commit.slice(0, 9)}: ${step.reason}`);
+          result.notApplicable.push({ commit: entry.commit, file, reason: step.reason });
+        }
       }
+      // Never present a hunk that could not be located as "the task deletes the file": show the branch's version
+      if (synthetic === null && unapplied.length > 0) synthetic = await readBlob(git, sourceRef, file);
     }
 
     // Binary files can't be merged as text: take them whole only when the release has nothing of its own there
@@ -105,11 +136,13 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     const onBase = closure && closure.alreadyOnBase && closure.alreadyOnBase.length > 0 ? closure.alreadyOnBase.map(item => `${item.hash.slice(0, 9)} ${item.subject}`).join('\n') : '(none)';
     const done = [];
     for (const item of conflicts) {
-      const delta = unifiedDiff(cwd, item.baseContent, item.synthetic);
+      const delta = item.kind === 'addadd' ? hunksAsDelta(item.hunks, ownership.order) : unifiedDiff(cwd, item.baseContent, item.synthetic);
       const orphan = findOrphanHunks(delta, item.release);
       const what = item.kind === 'owned'
         ? 'owned file: the whole file belongs to the task, but the release branch also changed it'
-        : 'shared file: only the listed hunks belong to the task; THEIRS is the branch point plus those hunks alone';
+        : item.kind === 'addadd'
+          ? 'add/add (independent versions): the release branch and the task branch each introduced this file, there is no common BASE; THEIRS is the task branch tip version and the COMMIT DELTA is what the task\'s own commits changed in it'
+          : 'shared file: only the listed hunks belong to the task; THEIRS is the branch point plus those hunks alone';
       const input = {
         ours: item.release,
         theirs: item.synthetic,
@@ -122,12 +155,12 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           commitHash: 'ownership',
           commitSubject: `files of ${taskId} (file-ownership strategy)`,
           filePath: item.file,
-          conflictType: `ownership: 3-way merge of the task's version of the file onto the release branch (${what})`,
-          commitMessage: `The files of ${taskId} are applied by ownership instead of commit by commit.${item.unapplied.length > 0 ? ` These hunks did not apply to the branch-point version: ${item.unapplied.join('; ')}.` : ''}`,
+          conflictType: item.kind === 'addadd' ? `add/add (independent versions) — ${what}` : `ownership: 3-way merge of the task's version of the file onto the release branch (${what})`,
+          commitMessage: `The files of ${taskId} are applied by ownership instead of commit by commit.${item.kind === 'addadd' ? ' This file was introduced independently on both sides (no BASE): keep what exists only in OURS and carry over only what the COMMIT DELTA adds.' : ''}${item.unapplied.length > 0 ? ` These hunks did not apply to the branch-point version: ${item.unapplied.join('; ')}.` : ''}`,
           commitDelta: delta,
           oursContent: item.release === null ? '(the file does not exist on the release branch)' : item.release,
           conflictedContent: item.marked === null ? '(no conflict markers: the file was added or deleted on one side, or a hunk did not apply)' : item.marked,
-          theirsContent: item.synthetic === null ? '(the task deletes the file)' : item.synthetic,
+          theirsContent: item.synthetic === null ? '(the file does not exist on the task branch)' : item.synthetic,
           missingSymbols: '(none)',
           anchorCheck: describeOrphans(orphan),
           knownSymbols: '(none)',
@@ -176,6 +209,8 @@ function buildOwnershipReport(ownership, applied) {
     leftOut: ownership.leftOut.length,
     leftByReason,
     wiring: applied.wiring,
+    addAdd: [...(ownership.addAdd || [])],
+    notApplicable: applied.notApplicable || [],
     warnings: ownership.warnings.map(item => `${item.file}: ${item.commit.slice(0, 8)} ${item.reason}`),
     unresolved: ownership.unresolved.map(item => `${item.kind} ${item.name} (needed by ${item.file})`)
   };

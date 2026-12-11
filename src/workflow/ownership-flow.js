@@ -24,6 +24,11 @@ async function planOwnership({ git, sourceRef, stagingBranch, taskId, seeds, max
     const commits = [...new Set(item.hunks.map(entry => entry.commit.slice(0, 8)))].join(', ');
     logger.info(`  shared ${item.hunks.length} hunk(s)  ${file}  (from ${commits})`);
   }
+  const addAdd = [...(ownership.addAdd || [])];
+  if (addAdd.length > 0) {
+    logger.warn(`  ${addAdd.length} file(s) were introduced on BOTH sides (add/add) and will need merging, most likely by the AI:`);
+    for (const file of addAdd.slice(0, 15)) logger.warn(`    add/add  ${file}`);
+  }
   if (ownership.providers.size > 0) logger.info(`  ${ownership.providers.size} commit(s) provide the shared hunks; only those hunks are taken, never the whole commit`);
   const leftByReason = {};
   for (const item of ownership.leftOut) {

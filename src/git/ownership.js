@@ -183,6 +183,12 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
         if (before === after) continue;
         const step = merge3(process.cwd(), state, before, after);
         if (step.conflict) {
+          // The commit's change is already in the task's version (the same edit applied twice on the branch, or
+          // carried by an earlier commit): nothing to report
+          const present = new Set(String(state).split('\n'));
+          const beforeLines = new Set(String(before).split('\n'));
+          const addedLines = String(after).split('\n').filter(line => line.trim() !== '' && !beforeLines.has(line));
+          if (addedLines.every(line => present.has(line))) continue;
           // Typically the same change applied twice on the branch, or an edit that overlaps another task's
           // hunks: left out, and reported so the file gets a human look
           warnings.push({ file, commit: commit.hash, subject: commit.subject, reason: 'does not apply cleanly onto the task version of the file; skipped' });
@@ -411,6 +417,12 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
     if (!changed) break;
   }
 
+  // ADD/ADD: files the base and the branch each introduced on their own (absent at the branch point): there is no
+  // usable BASE for them, so they can only be merged 2-way
+  const branchPoint = (await git.raw(['merge-base', sourceRef, baseRef])).trim();
+  const branchPointFiles = await treeFiles(git, branchPoint);
+  const addAdd = new Set([...shared.keys()].filter(file => !branchPointFiles.has(file)));
+
   // LEFT OUT: whatever else the branch touches
   const touching = new Map();
   for (const commit of usable) {
@@ -429,7 +441,7 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
   }).sort((a, b) => a.file.localeCompare(b.file));
 
   return {
-    owned, shared, leftOut, skipped, unresolved, warnings, providers, tipFiles, baseFiles, range: usable.length,
+    owned, shared, leftOut, skipped, unresolved, warnings, providers, tipFiles, baseFiles, range: usable.length, addAdd,
     // history position of each usable commit (hunks are applied in this order), and the task's version of a file
     order: new Map(usable.map((commit, index) => [commit.hash, index])),
     stateContent

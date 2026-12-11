@@ -161,3 +161,71 @@ test('a conflict is never resolved by the code: without the AI it stops the task
     fx.cleanup();
   }
 });
+
+// (F) a file the base and the branch each introduced on their own, which the task then modified
+function addAddScenario() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('base', { 'composer.json': '{}' });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-T1-sla');
+  const body = (extra = '') => `<?php\nclass Sla\n{\n    public function rule(): string\n    {\n        return 'pivots';\n    }\n${extra}}\n`;
+  fx.commit('sla command (untagged)', { 'app/Sla.php': body() });
+  const tagged = fx.commit('[PB-T1] incomplete pivots are within', { 'app/Sla.php': body("\n    public function incomplete(): string\n    {\n        return 'Within';\n    }\n") });
+  fx.push('feature/PB-T1-sla');
+  fx.git('checkout', '-q', 'staging');
+  // the base evolved its own version (a timezone setting the branch never had)
+  fx.commit('staging adds its own sla', { 'app/Sla.php': "<?php\nclass Sla\n{\n    protected string $timezone = 'America/Havana';\n    public function rule(): string\n    {\n        return 'staging';\n    }\n}\n" });
+  fx.git('push', '-q', 'origin', 'staging');
+  return { fx, tagged, git: simpleGit(fx.work) };
+}
+
+test('F: a file introduced on both sides is an add/add: 2-way input with the branch tip as THEIRS and the task\'s diffs as the delta, never a deletion', async () => {
+  const { fx, tagged, git } = addAddScenario();
+  try {
+    const ownership = await computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [{ hash: tagged, message: '[PB-T1] incomplete pivots are within' }] });
+    assert.deepEqual([...ownership.addAdd], ['app/Sla.php']);
+
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-sla', 'staging');
+    let seen = null;
+    const result = await applyOwnership({
+      git, cwd: fx.work, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', ownership,
+      resolveFile: async ({ filePath, input }) => {
+        seen = { filePath, input };
+        return { stop: { resolved: false, kind: 'needs_human', reason: 'too different', questions: [] } };
+      }
+    });
+    assert.equal(result.success, false);
+    assert.equal(seen.filePath, 'app/Sla.php');
+    assert.match(seen.input.values.conflictType, /^add\/add \(independent versions\)/);
+    assert.match(seen.input.values.theirsContent, /return 'Within';/, 'THEIRS is the branch tip version');
+    assert.doesNotMatch(seen.input.values.theirsContent, /deletes the file/);
+    assert.match(seen.input.values.oursContent, /America\/Havana/, 'OURS keeps the base-only timezone');
+    assert.match(seen.input.delta, /# commit [0-9a-f]{9} \[PB-T1\] incomplete pivots are within/);
+    assert.match(seen.input.delta, /\+\s+return 'Within';/, 'the delta is what the task changed');
+    assert.deepEqual(result.notApplicable, []);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a hunk that cannot be located is reported as not applicable and never becomes a deletion', async () => {
+  const { fx, tagged, git } = addAddScenario();
+  try {
+    const ownership = await computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [{ hash: tagged, message: '[PB-T1] incomplete pivots are within' }] });
+    ownership.addAdd.clear(); // pretend it is a plain shared file: the hunk has no place to land on an empty base
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-sla', 'staging');
+    let seen = null;
+    const result = await applyOwnership({
+      git, cwd: fx.work, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', ownership,
+      resolveFile: async ({ input }) => { seen = input; return { stop: { resolved: false, kind: 'needs_human', reason: 'x', questions: [] } }; }
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.notApplicable.length, 1);
+    assert.match(result.notApplicable[0].reason, /not in the file/);
+    assert.doesNotMatch(seen.values.theirsContent, /deletes the file/);
+    assert.match(seen.values.theirsContent, /class Sla/);
+  } finally {
+    fx.cleanup();
+  }
+});

@@ -129,6 +129,10 @@ const INSERTIONS = [
     add: '\n- OWNERSHIP: a file in OWNED_FILES belongs entirely to the task. In a file listed in SHARED_FILES only the hunks listed under it ("hunks to bring") belong to the task: every other change in THEIRS for that file is OURS territory (another task\'s work), so keep OURS for it and never copy it. A file in LEFT_OUT is not part of this release. When the task needs a symbol, file or hunk that none of the three lists provides, answer "needs_dependency" and name it in "needs_commits".'
   },
   {
+    after: '- If OURS already contains the intent of a hunk (same behaviour, maybe different shape), keep OURS and do not duplicate it.',
+    add: '\n- ADD/ADD: when the conflict type says add/add, the file was introduced independently on both sides and there is no common BASE. OURS is the version that evolved on the release base: keep every behaviour that exists only in OURS (settings such as a timezone, extra guards, extra checks) and carry over only what the COMMIT DELTA (the task\'s own changes) adds, adapted to OURS. If the two versions differ too much to merge safely, answer "needs_human" and name the exact behaviours at risk.'
+  },
+  {
     before: 'PROJECT_CONVENTIONS (from AGENTS.md / CLAUDE.md when present, else empty):',
     add: 'OWNED_FILES (files that belong entirely to this task):\n{{ownedFiles}}\n\nSHARED_FILES (files the base already has; only the listed hunks, and the commit that provides each, belong to the task):\n{{sharedFiles}}\n\nLEFT_OUT (files of the branch NOT in this release, with the reason):\n{{leftOut}}\n\n'
   },

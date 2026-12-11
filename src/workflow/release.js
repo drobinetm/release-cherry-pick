@@ -525,6 +525,7 @@ async function runRelease(options = {}) {
               git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
               baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile
             });
+            for (const item of applied.notApplicable) logger.warn(`hunk not applicable: ${item.commit.slice(0, 8)} ${item.file} — ${item.reason}`);
             if (applied.success) {
               logger.success(`${taskId}: ${applied.files.length} file(s) applied by ownership (${applied.owned} owned, ${applied.shared} shared)`);
               return {

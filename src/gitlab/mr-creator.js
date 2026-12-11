@@ -42,6 +42,8 @@ function buildOwnershipSection(report) {
   const reasons = Object.entries(report.leftByReason || {});
   if (reasons.length > 0) lines.push('', `Left out (${report.leftOut} file(s) of the branch): ${reasons.map(([reason, count]) => `${count} ${reason}`).join('; ')}.`);
   if (report.wiring.length > 0) lines.push('', `Merged by the AI because both sides changed them: ${report.wiring.map(file => `\`${file}\``).join(', ')}.`);
+  if ((report.addAdd || []).length > 0) lines.push('', `Introduced independently on both sides (add/add, merged 2-way): ${report.addAdd.map(file => `\`${file}\``).join(', ')}.`);
+  if ((report.notApplicable || []).length > 0) lines.push('', 'Hunks not applicable:', ...report.notApplicable.map(item => `- ${item.commit.slice(0, 8)} \`${item.file}\` — ${item.reason}`));
   if (report.warnings.length > 0) lines.push('', 'Warnings:', ...report.warnings.map(item => `- ${item}`));
   if (report.unresolved.length > 0) lines.push('', 'References the tool could not find on the branch (check them):', ...report.unresolved.map(item => `- ${item}`));
   return `${lines.join('\n')}\n`;
