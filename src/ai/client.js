@@ -124,7 +124,7 @@ async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, ma
     throw new Error(`Provider response contained no content${hint}`);
   }
   if (choice.finish_reason === 'length') {
-    throw new AiTruncatedError('provider');
+    throw new AiTruncatedError('OpenAI-compatible provider');
   }
   return content.trim();
 }

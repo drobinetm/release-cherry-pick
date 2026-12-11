@@ -1,5 +1,7 @@
 'use strict';
 
+const inquirer = require('inquirer');
+const logger = require('../utils/logger');
 const { createGit } = require('./instance');
 const { isLockOrGeneratedFile } = require('../ai/conflict-result');
 const { loadRange, equivalentOnBase } = require('./closure');
@@ -85,4 +87,22 @@ async function checkTreeParity({ git = defaultGit, releaseBranch, sourceRef, sta
   return result;
 }
 
-module.exports = { checkTreeParity };
+const askToAccept = async (message) => {
+  const { acceptTreeDifferences } = await inquirer.prompt([{ type: 'confirm', name: 'acceptTreeDifferences', message, default: false }]);
+  return acceptTreeDifferences;
+};
+
+// The release differs from the source in files nothing explains (hunks may be missing): say so and
+// get a yes (`accept` = --accept-tree-differences, else the user is asked; default no). Returns
+//   { accepted: true, note }  or  { accepted: false, blockedReason }
+async function confirmUnexplainedDifferences({ taskId, unexplained, accept = false, ask = askToAccept }) {
+  const list = unexplained.slice(0, 8).join(', ');
+  logger.warn(`${taskId}: release differs from source in ${unexplained.length} file(s) with no explanation (hunks may be missing): ${list}`);
+  const accepted = accept || await ask(`Release ${taskId} even though it differs from the source in ${unexplained.length} file(s)?`);
+  if (!accepted) {
+    return { accepted: false, blockedReason: `Release differs from source in ${unexplained.length} file(s) and was not confirmed: ${list}` };
+  }
+  return { accepted: true, note: `Release differs from source in ${unexplained.length} file(s), accepted by you: ${list}` };
+}
+
+module.exports = { checkTreeParity, confirmUnexplainedDifferences };

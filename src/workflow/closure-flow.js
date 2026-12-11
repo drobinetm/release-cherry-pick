@@ -58,22 +58,8 @@ async function expandCommitsWithClosure({ branchInfo, commits, explicitHashes = 
   const dropped = closure.candidates.filter(entry => entry.reason === 'ignored' && seedHashes.has(entry.hash));
   const seedsOnBase = commits.filter(commit => closure.alreadyOnBase.some(item => item.hash === commit.hash));
 
-  // Nothing to confirm when no commit was added: dropped / already-on-base commits are only reported
-  if (added.length === 0) {
-    for (const entry of dropped) {
-      logger.warn(`${taskId}: not picking ${entry.hash.slice(0, 8)} ${entry.subject} (${entry.detail})`);
-    }
-    for (const commit of seedsOnBase) {
-      logger.warn(`${taskId}: ${commit.hash.slice(0, 8)} ${commit.message} is already on the base under another SHA — not applied`);
-    }
-    if (dropped.length === 0 && seedsOnBase.length === 0) {
-      return { commits, closure };
-    }
-    const kept = [...closure.entries.map(entry => ({ hash: entry.hash, message: entry.subject })), ...closure.outside];
-    if (seedsOnBase.length > 0) {
-      releaseStatus.addNote(taskId, `${seedsOnBase.length} commit(s) already on the base under another SHA were not applied: ${seedsOnBase.map(commit => `${commit.hash.slice(0, 8)} ${commit.message}`).join('; ')}`);
-    }
-    return { commits: kept, closure };
+  if (added.length === 0 && dropped.length === 0 && seedsOnBase.length === 0) {
+    return { commits, closure };
   }
 
   if (added.length > 0) {
@@ -90,21 +76,20 @@ async function expandCommitsWithClosure({ branchInfo, commits, explicitHashes = 
     logger.warn(`${taskId}: ${commit.hash.slice(0, 8)} ${commit.message} is already on the base under another SHA — not applied`);
   }
 
+  // Only something added needs confirming: dropped / already-on-base commits are just reported
   let chosen = new Set(closure.entries.map(entry => entry.hash));
-  if (mode === 'ask') {
+  if (added.length > 0 && mode === 'ask') {
     chosen = new Set(await ask.pick(closure.candidates, taskId));
   }
-  const entries = closure.candidates.filter(entry => chosen.has(entry.hash));
-  closure.entries = entries;
+  closure.entries = closure.candidates.filter(entry => chosen.has(entry.hash));
   // Candidates the user switched on or off keep their state, so later steps see the final list
   for (const entry of closure.candidates) entry.selected = chosen.has(entry.hash);
 
-  const finalCommits = [...entries.map(entry => ({ hash: entry.hash, message: entry.subject })), ...closure.outside];
   releaseStatus.addNote(taskId, `Commit closure: ${describeClosure(closure)}`);
   if (seedsOnBase.length > 0) {
     releaseStatus.addNote(taskId, `${seedsOnBase.length} commit(s) already on the base under another SHA were not applied: ${seedsOnBase.map(commit => `${commit.hash.slice(0, 8)} ${commit.message}`).join('; ')}`);
   }
-  return { commits: finalCommits, closure };
+  return { commits: [...closure.entries.map(entry => ({ hash: entry.hash, message: entry.subject })), ...closure.outside], closure };
 }
 
 module.exports = { expandCommitsWithClosure, prompts, GROUPS };

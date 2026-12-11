@@ -7,6 +7,7 @@ const { spawnSync } = require('child_process');
 const { loadRange, equivalentOnBase } = require('./closure');
 const { readBlob, findOrphanHunks, describeOrphans } = require('./conflict-context');
 const { isLockOrGeneratedFile } = require('../ai/conflict-result');
+const { GitError } = require('../utils/errors');
 
 // "Snapshot" strategy: when the commits of a task cannot be applied one by one (renamed or moved
 // trees, intermediate states that don't exist on the base), apply the FINAL state of the files they
@@ -17,7 +18,8 @@ const { isLockOrGeneratedFile } = require('../ai/conflict-result');
 // Clean results are written; the rest (wiring files, where both sides changed) go to `resolveFile`
 // (the AI, when authorized) or stop the snapshot. Deterministic apart from that.
 
-const MARKER = /^(<{7}|>{7})/m;
+// Paths come from git, but nothing is written outside the working tree whatever they say
+const isInside = (root, target) => target.startsWith(`${path.resolve(root)}${path.sep}`);
 const isBinary = (text) => typeof text === 'string' && text.includes('\0');
 
 function gitMergeFile(cwd, ours, base, theirs) {
@@ -120,6 +122,9 @@ async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseB
         }
       } else if (merged.content !== release) {
         const target = path.resolve(cwd, file);
+        if (!isInside(cwd, target)) {
+          throw new GitError(`Refusing to write ${file}: it resolves outside the repository`);
+        }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, merged.content, 'utf8');
         await git.raw(['add', '--', file]);
@@ -191,4 +196,4 @@ async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseB
   return result;
 }
 
-module.exports = { applySnapshot, merge3, MARKER };
+module.exports = { applySnapshot, merge3 };

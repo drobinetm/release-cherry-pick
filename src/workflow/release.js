@@ -24,7 +24,7 @@ const { createAiConflictGate } = require('./ai-conflict-gate');
 const { expandCommitsWithClosure } = require('./closure-flow');
 const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveMissingCommits } = require('./missing-commits-flow');
-const { checkTreeParity } = require('../git/parity');
+const { checkTreeParity, confirmUnexplainedDifferences } = require('../git/parity');
 const { findUnknownColumns } = require('../git/schema-check');
 const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig } = require('./conflict-resolution');
 const { applySnapshot } = require('../git/snapshot');
@@ -32,6 +32,9 @@ const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
 const { ConfigError, GitError } = require('../utils/errors');
+
+// How many times a task may restart its series with commits found for missing prerequisites
+const MAX_MISSING_ROUNDS = 3;
 
 async function runRelease(options = {}) {
   if (options.local && options.remote) {
@@ -485,16 +488,16 @@ async function runRelease(options = {}) {
 
           failure: if (!cherryPickResult.success) {
             const conflictFiles = cherryPickResult.conflicts.flatMap(c => c.files);
-            // Renamed / deleted / added-on-one-side files (not a plain text conflict)
-            let structural = cherryPickResult.conflicts.some(conflict => (conflict.unmerged || []).some(item => ['DU', 'UD', 'DD', 'AU', 'UA'].includes(item.code)));
+            // Is it something other than a plain text conflict? A renamed / deleted / added-on-one-side file
+            let failureIsNotPlainText = cherryPickResult.conflicts.some(conflict => (conflict.unmerged || []).some(item => ['DU', 'UD', 'DD', 'AU', 'UA'].includes(item.code)));
             // ...or an intermediate state that doesn't exist on the base: a later commit of the series
             // touches the same files again, so the final state may apply where the first step doesn't
-            if (!structural && snapshotMode === 'ask') {
+            if (!failureIsNotPlainText && snapshotMode === 'ask') {
               for (const conflict of cherryPickResult.conflicts) {
                 const position = commits.findIndex(commit => commit.hash === conflict.commit);
                 for (const later of commits.slice(position + 1)) {
                   const touched = (await git.raw(['diff-tree', '--no-commit-id', '--name-only', '-r', later.hash])).split('\n');
-                  if (touched.some(name => conflict.files.includes(name))) structural = true;
+                  if (touched.some(name => conflict.files.includes(name))) failureIsNotPlainText = true;
                 }
               }
             }
@@ -507,7 +510,7 @@ async function runRelease(options = {}) {
               for (const question of aiOutcome.questions || []) {
                 logger.warn(`  ? ${question}`);
               }
-              const snapped = await maybeSnapshot(aiOutcome.reason, structural);
+              const snapped = await maybeSnapshot(aiOutcome.reason, failureIsNotPlainText);
               if (snapped) {
                 cherryPickResult = snapped;
                 break failure;
@@ -523,7 +526,7 @@ async function runRelease(options = {}) {
             // The commit needs something the release branch lacks: look for the commits of the source
             // branch that introduce it (views, classes, constants, the code its hunks edit) and, with a
             // yes, restart the series with them. BLOCKED only when no commit introduces it.
-            if (aiOutcome && aiOutcome.kind === 'needs_dependency' && missingRounds < 3) {
+            if (aiOutcome && aiOutcome.kind === 'needs_dependency' && missingRounds < MAX_MISSING_ROUNDS) {
               const missing = await resolveMissingCommits({
                 branchInfo, commits, outcome: aiOutcome, stagingBranch, mode: dependencyMode, maxDepth: closureDepth,
                 releaseStatus, git, state: missingState
@@ -551,7 +554,7 @@ async function runRelease(options = {}) {
             if (signal.interrupted) return outcome('INTERRUPTED');
 
             if (resolution.kind === 'none') {
-              const snapped = await maybeSnapshot(aiOutcome && aiOutcome.reason ? aiOutcome.reason : `conflict in ${conflictFiles.slice(0, 3).join(', ')}`, structural || Boolean(aiOutcome && aiOutcome.kind === 'needs_dependency'));
+              const snapped = await maybeSnapshot(aiOutcome && aiOutcome.reason ? aiOutcome.reason : `conflict in ${conflictFiles.slice(0, 3).join(', ')}`, failureIsNotPlainText || Boolean(aiOutcome && aiOutcome.kind === 'needs_dependency'));
               if (snapped) {
                 cherryPickResult = snapped;
                 break failure;
@@ -639,7 +642,7 @@ async function runRelease(options = {}) {
           if (parity.missingReferences.length > 0) {
             const listing = parity.missingReferences.slice(0, 5).map(ref => `${ref.file} -> ${ref.kind} ${ref.name} (${ref.expected})`).join('; ');
             logger.error(`${taskId}: included files reference things that don't exist on the release branch: ${listing}`);
-            if (missingRounds < 3) {
+            if (missingRounds < MAX_MISSING_ROUNDS) {
               const missing = await resolveMissingCommits({
                 branchInfo, commits, outcome: { missingFiles: [...new Set(parity.missingReferences.map(ref => ref.expected))] },
                 stagingBranch, mode: dependencyMode, maxDepth: closureDepth, releaseStatus, git, state: missingState
@@ -657,19 +660,14 @@ async function runRelease(options = {}) {
           }
 
           if (parity.unexplained.length > 0) {
-            const list = parity.unexplained.slice(0, 8).join(', ');
-            logger.warn(`${taskId}: release differs from source in ${parity.unexplained.length} file(s) with no explanation (hunks may be missing): ${list}`);
-            let accepted = Boolean(options.acceptTreeDifferences);
-            if (!accepted) {
-              ({ accepted } = await inquirer.prompt([{ type: 'confirm', name: 'acceptTreeDifferences', message: `Release ${taskId} even though it differs from the source in ${parity.unexplained.length} file(s)?`, default: false }]));
-            }
-            if (!accepted) {
-              releaseStatus.markBlocked(taskId, releaseBranch.branch, [], `Release differs from source in ${parity.unexplained.length} file(s) and was not confirmed: ${list}`);
+            const decision = await confirmUnexplainedDifferences({ taskId, unexplained: parity.unexplained, accept: Boolean(options.acceptTreeDifferences) });
+            if (!decision.accepted) {
+              releaseStatus.markBlocked(taskId, releaseBranch.branch, [], decision.blockedReason);
               emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               return outcome('BLOCKED', releaseBranch.branch);
             }
-            releaseStatus.addNote(taskId, `Release differs from source in ${parity.unexplained.length} file(s), accepted by you: ${list}`);
+            releaseStatus.addNote(taskId, decision.note);
           }
           if (parity.explained.size > 0) {
             releaseStatus.addNote(taskId, `Release differs from source in ${parity.explained.size} file(s), explained: ${[...parity.explained].slice(0, 5).map(([file, why]) => `${file} (${why})`).join('; ')}${parity.explained.size > 5 ? '; ...' : ''}`);

@@ -3,6 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { scenario } = require('./helpers/closure-scenario');
+const { createFixture } = require('./helpers/git-fixture');
+const { simpleGit } = require('simple-git');
 const { computeTaskClosure, describeClosure, classify } = require('../src/git/closure');
 const { extractViewReferences, extractConfigReferences, referencesOf, pathIndex } = require('../src/git/references');
 const { expandCommitsWithClosure } = require('../src/workflow/closure-flow');
@@ -125,4 +127,22 @@ test('classify: tag, loose mention, other task, untagged', () => {
   assert.equal(classify(commit('fix PB-9: x'), 'PB-9'), 'loose');
   assert.equal(classify(commit('fix', 'for PB-9'), 'PB-9'), 'loose');
   assert.equal(classify(commit('fix PB-90'), 'PB-9'), 'untagged');
+});
+
+test('a tagged commit whose subject starts like a style commit is real work and is kept', async () => {
+  const fx = createFixture();
+  try {
+    fx.branch('feature/PB-9-x');
+    const tagged = fx.commit('[PB-9] format dates in the report', { 'report.php': '<?php\nformat();\n' });
+    const untagged = fx.commit('style: apply pint', { 'other.php': '<?php\n$x=1;\n' });
+    fx.push('feature/PB-9-x');
+    fx.git('checkout', '-q', 'staging');
+    const closure = await computeTaskClosure({
+      git: simpleGit(fx.work), sourceRef: 'origin/feature/PB-9-x', stagingBranch: 'staging', taskId: 'PB-9', seeds: [{ hash: tagged, message: '[PB-9] format dates in the report' }]
+    });
+    assert.equal(closure.candidates.find(e => e.hash === tagged).reason, 'tagged');
+    assert.equal(closure.candidates.find(e => e.hash === untagged).reason, 'ignored', 'the subject heuristic still applies to commits nobody chose');
+  } finally {
+    fx.cleanup();
+  }
 });

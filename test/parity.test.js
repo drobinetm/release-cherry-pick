@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { simpleGit } = require('simple-git');
 const { createFixture, runRelease } = require('./helpers/git-fixture');
-const { checkTreeParity } = require('../src/git/parity');
+const { checkTreeParity, confirmUnexplainedDifferences } = require('../src/git/parity');
 const { findUnknownColumns, extractQueryColumns, extractMigrationColumns } = require('../src/git/schema-check');
 
 // feature/PB-1-x changes shared.php (selected) and may carry extra commits; release/PB-1-x is built by hand
@@ -173,4 +173,21 @@ test('release: a query on a column the base does not have is warned about, in th
   } finally {
     fx.cleanup();
   }
+});
+
+test('unexplained differences need a yes: the flag, the question (default no) and what each answer returns', async () => {
+  const unexplained = ['app/A.php', 'app/B.php'];
+  const never = async () => assert.fail('asked');
+  const flagged = await confirmUnexplainedDifferences({ taskId: 'PB-1', unexplained, accept: true, ask: never });
+  assert.equal(flagged.accepted, true);
+  assert.match(flagged.note, /differs from source in 2 file\(s\), accepted by you: app\/A\.php, app\/B\.php/);
+
+  const questions = [];
+  const yes = await confirmUnexplainedDifferences({ taskId: 'PB-1', unexplained, ask: async (m) => { questions.push(m); return true; } });
+  assert.equal(yes.accepted, true);
+  assert.equal(questions[0], 'Release PB-1 even though it differs from the source in 2 file(s)?');
+
+  const no = await confirmUnexplainedDifferences({ taskId: 'PB-1', unexplained, ask: async () => false });
+  assert.equal(no.accepted, false);
+  assert.match(no.blockedReason, /differs from source in 2 file\(s\) and was not confirmed: app\/A\.php, app\/B\.php/);
 });

@@ -65,13 +65,14 @@ const DOC_FILE = /\.(?:md|mdx|markdown|rst|adoc)$|(?:^|\/)(?:docs?|specs?|opensp
 const STYLE_SUBJECT = /^(?:\[[^\]]+\]\s*)?(?:style|format|formatting|lint|pint|prettier)\b|\b(?:apply|run)(?:ing)? (?:pint|prettier|php-cs-fixer)\b|\bcode style\b/i;
 const SCRATCH_FILE = /(^|\/)(?:tmp|temp|scratch|debug)[\w.-]*\.(?:php|js|ts)$|(?:Scratch|Debug)\w*Test\.php$/i;
 
-// Why a commit must never be picked (null when it may be)
-async function ignoredReason(git, commit) {
+// Why a commit must never be picked (null when it may be). The subject heuristic ("style: ...") only
+// applies to commits nobody chose: a tagged "[PB-1] format dates in the report" is real work.
+async function ignoredReason(git, commit, { chosen = false } = {}) {
   const files = commit.files;
   if (files.length > 0 && files.every(isLockOrGeneratedFile)) return 'lock/generated files only';
   if (files.length > 0 && files.every(file => DOC_FILE.test(file))) return 'documentation/specs only (dropped)';
   if (files.length > 0 && files.every(file => SCRATCH_FILE.test(file))) return 'scratch/debug files only';
-  if (STYLE_SUBJECT.test(commit.subject)) return 'style/format only';
+  if (!chosen && STYLE_SUBJECT.test(commit.subject)) return 'style/format only';
   if (files.length > 0) {
     const diff = await git.raw(['diff-tree', '-p', '-w', '--ignore-blank-lines', '--no-commit-id', commit.hash]);
     if (diff.trim() === '') return 'whitespace-only change';
@@ -80,6 +81,82 @@ async function ignoredReason(git, commit) {
 }
 
 const REASON_FOR_KIND = { tagged: 'tagged', loose: 'loose', untagged: 'file-closure', 'other-task': 'needed-by' };
+
+const select = (entry, reason, detail) => {
+  entry.selected = true;
+  entry.reason = reason;
+  entry.detail = detail;
+};
+const free = (entry) => !entry.selected && entry.reason !== 'ignored';
+const addsPath = (entry, ref) => entry.changes.some(change => ADDED.has(change.status) && ref.satisfiedBy(pathIndex([change.path])));
+
+// Every commit of the range as a candidate with its starting state: the chosen ones selected, the
+// ones that must never be picked ignored, other tasks' commits listed, patches already on the base apart
+async function buildCandidates({ git, range, equivalent, seedHashes, explicit, taskId }) {
+  const alreadyOnBase = [];
+  const candidates = [];
+  for (const commit of range) {
+    if (equivalent.has(commit.hash)) {
+      alreadyOnBase.push({ hash: commit.hash, subject: commit.subject });
+      continue;
+    }
+    const entry = { ...commit, kind: classify(commit, taskId), reason: null, detail: '', selected: false };
+    const chosen = seedHashes.has(commit.hash) || entry.kind === 'tagged' || entry.kind === 'loose';
+    const given = [...explicit].some(hash => commit.hash.startsWith(hash));
+    const ignored = given ? null : await ignoredReason(git, commit, { chosen });
+    if (ignored) {
+      entry.reason = 'ignored';
+      entry.detail = ignored;
+    } else if (seedHashes.has(commit.hash)) {
+      select(entry, entry.kind === 'tagged' || entry.kind === 'loose' ? entry.kind : 'selected', '');
+    } else if (entry.kind === 'other-task') {
+      entry.reason = 'other-task';
+    }
+    candidates.push(entry);
+  }
+  return { candidates, alreadyOnBase };
+}
+
+// Touch rule: untagged commits that touch a file a selected commit touches
+function selectTouching(candidates) {
+  const selectedFiles = new Set(candidates.filter(entry => entry.selected).flatMap(entry => entry.files));
+  let changed = false;
+  for (const entry of candidates) {
+    if (free(entry) && entry.kind === 'untagged') {
+      const shared = entry.files.find(file => selectedFiles.has(file));
+      if (shared) {
+        select(entry, 'file-closure', `touches ${shared}`);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+// Reference rule: commits that add what the selected files reference. Returns { changed, unresolved }
+// where `unresolved` are references nothing on the base, in the selection or in the range provides.
+async function selectReferenced({ candidates, content, psr4, baseIndex }) {
+  const addedBySelected = new Set(candidates.filter(entry => entry.selected).flatMap(entry => entry.changes.filter(c => ADDED.has(c.status)).map(c => c.path)));
+  const available = pathIndex(addedBySelected);
+  const unresolved = [];
+  let changed = false;
+  for (const entry of candidates.filter(candidate => candidate.selected)) {
+    for (const change of entry.changes) {
+      if (change.status === 'D') continue;
+      for (const ref of referencesOf(change.path, await content(change.path), psr4)) {
+        if (ref.satisfiedBy(baseIndex) || ref.satisfiedBy(available)) continue;
+        const adder = candidates.find(candidate => free(candidate) && addsPath(candidate, ref));
+        if (adder) {
+          select(adder, REASON_FOR_KIND[adder.kind], `adds ${ref.expected}, referenced by ${change.path}`);
+          changed = true;
+        } else if (!candidates.some(candidate => candidate.selected && addsPath(candidate, ref))) {
+          unresolved.push({ file: change.path, kind: ref.kind, name: ref.name, expected: ref.expected });
+        }
+      }
+    }
+  }
+  return { changed, unresolved };
+}
 
 // `seeds` are the commits already chosen ({ hash, message }); `explicitHashes` the ones the user
 // gave by hash (never ignored). Returns
@@ -91,30 +168,9 @@ const REASON_FOR_KIND = { tagged: 'tagged', loose: 'loose', untagged: 'file-clos
 async function computeTaskClosure({ git = defaultGit, sourceRef, stagingBranch, taskId, seeds = [], explicitHashes = [], maxDepth = 2 }) {
   const range = await loadRange(git, sourceRef, stagingBranch);
   const equivalent = await equivalentOnBase(git, sourceRef, stagingBranch);
-  const seedByHash = new Map(seeds.map(seed => [seed.hash, seed]));
-  const explicit = new Set(explicitHashes);
-
-  const alreadyOnBase = [];
-  const candidates = [];
-  for (const commit of range) {
-    if (equivalent.has(commit.hash)) {
-      alreadyOnBase.push({ hash: commit.hash, subject: commit.subject });
-      continue;
-    }
-    const entry = { ...commit, kind: classify(commit, taskId), reason: null, detail: '', selected: false };
-    const given = [...explicit].some(hash => commit.hash.startsWith(hash));
-    const ignored = given ? null : await ignoredReason(git, commit);
-    if (ignored) {
-      entry.reason = 'ignored';
-      entry.detail = ignored;
-    } else if (seedByHash.has(commit.hash)) {
-      entry.selected = true;
-      entry.reason = entry.kind === 'tagged' || entry.kind === 'loose' ? entry.kind : 'selected';
-    } else if (entry.kind === 'other-task') {
-      entry.reason = 'other-task';
-    }
-    candidates.push(entry);
-  }
+  const { candidates, alreadyOnBase } = await buildCandidates({
+    git, range, equivalent, seedHashes: new Set(seeds.map(seed => seed.hash)), explicit: new Set(explicitHashes), taskId
+  });
   const outside = seeds.filter(seed => !range.some(commit => commit.hash === seed.hash) && !equivalent.has(seed.hash));
 
   const baseIndex = pathIndex(await treeFiles(git, `origin/${stagingBranch}`));
@@ -125,59 +181,15 @@ async function computeTaskClosure({ git = defaultGit, sourceRef, stagingBranch, 
     return blobs.get(file);
   };
 
-  const select = (entry, reason, detail) => {
-    entry.selected = true;
-    entry.reason = reason;
-    entry.detail = detail;
-  };
-  const free = (entry) => !entry.selected && entry.reason !== 'ignored';
-
   let unresolved = [];
   for (let round = 0; round < maxDepth; round++) {
-    let changed = false;
-    const selected = candidates.filter(entry => entry.selected);
-    const selectedFiles = new Set(selected.flatMap(entry => entry.files));
-
-    // Untagged commits that touch the same files
-    for (const entry of candidates) {
-      if (free(entry) && entry.kind === 'untagged') {
-        const shared = entry.files.find(file => selectedFiles.has(file));
-        if (shared) {
-          select(entry, 'file-closure', `touches ${shared}`);
-          changed = true;
-        }
-      }
-    }
-
-    // Commits that add what the selected files reference
-    const addedBySelected = new Set(candidates.filter(entry => entry.selected).flatMap(entry => entry.changes.filter(c => ADDED.has(c.status)).map(c => c.path)));
-    const available = pathIndex(new Set([...addedBySelected]));
-    unresolved = [];
-    for (const entry of candidates.filter(candidate => candidate.selected)) {
-      for (const change of entry.changes) {
-        if (change.status === 'D') continue;
-        for (const ref of referencesOf(change.path, await content(change.path), psr4)) {
-          if (ref.satisfiedBy(baseIndex) || ref.satisfiedBy(available)) continue;
-          const adder = candidates.find(candidate => free(candidate) && candidate.changes.some(c => ADDED.has(c.status) && ref.satisfiedBy(pathIndex([c.path]))));
-          if (adder) {
-            select(adder, REASON_FOR_KIND[adder.kind], `adds ${ref.expected}, referenced by ${change.path}`);
-            changed = true;
-          } else if (!candidates.some(candidate => candidate.selected && candidate.changes.some(c => ADDED.has(c.status) && ref.satisfiedBy(pathIndex([c.path]))))) {
-            unresolved.push({ file: change.path, kind: ref.kind, name: ref.name, expected: ref.expected });
-          }
-        }
-      }
-    }
-    if (!changed) break;
+    const touched = selectTouching(candidates);
+    const referenced = await selectReferenced({ candidates, content, psr4, baseIndex });
+    unresolved = referenced.unresolved;
+    if (!touched && !referenced.changed) break;
   }
 
-  return {
-    entries: candidates.filter(entry => entry.selected),
-    candidates,
-    alreadyOnBase,
-    outside,
-    unresolved
-  };
+  return { entries: candidates.filter(entry => entry.selected), candidates, alreadyOnBase, outside, unresolved };
 }
 
 // "12 commits: 5 tagged, 4 file-closure, 3 needed-by; 2 already on the base; 1 ignored"

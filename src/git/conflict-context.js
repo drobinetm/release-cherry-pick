@@ -241,12 +241,20 @@ function describeTaskClosure(closure, commits) {
   const entries = closure && closure.entries && closure.entries.length > 0
     ? closure.entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}  [${entry.reason}${entry.detail ? `: ${entry.detail}` : ''}]`)
     : commits.map(commit => `${commit.hash.slice(0, 9)} ${commit.message}  [selected]`);
-  return entries.join('\n');
+  return capList(entries);
+}
+
+// What goes to the provider is bounded: a closure of hundreds of commits would send their subjects
+// (and, with the file lists of other tasks, more than the conflict needs) on every call
+const CLOSURE_LIST_LIMIT = 60;
+function capList(entries) {
+  if (entries.length <= CLOSURE_LIST_LIMIT) return entries.join('\n');
+  return `${entries.slice(0, CLOSURE_LIST_LIMIT).join('\n')}\n(...and ${entries.length - CLOSURE_LIST_LIMIT} more commits not listed)`;
 }
 
 function describeAlreadyOnBase(closure) {
   const entries = (closure && closure.alreadyOnBase) || [];
-  return entries.length > 0 ? entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}`).join('\n') : '(none)';
+  return entries.length > 0 ? capList(entries.map(entry => `${entry.hash.slice(0, 9)} ${entry.subject}`)) : '(none)';
 }
 
 const isBinary = (text) => typeof text === 'string' && text.includes('\0');

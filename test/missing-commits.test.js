@@ -51,6 +51,17 @@ test('collectNeeds turns symbols, paths and orphan anchors into searches', () =>
   ]);
 });
 
+test('collectNeeds tells class names from paths: backslashes alone do not make a path', () => {
+  const needs = collectNeeds({ needsCommits: ['ProBroker\\Kpi\\KpiHistory', 'app\\Kpi\\Engine.php', 'app/Kpi/Engine.php', 'LIMIT', 'config.php'] });
+  assert.deepEqual(needs.map(n => [n.label, n.path ? 'path' : 'symbol']), [
+    ['ProBroker\\Kpi\\KpiHistory', 'symbol'],
+    ['app\\Kpi\\Engine.php', 'path'],
+    ['app/Kpi/Engine.php', 'path'],
+    ['LIMIT', 'symbol'],
+    ['config.php', 'path']
+  ]);
+});
+
 test('the commit that adds a missing class is found, with its own prerequisites, in history order', async () => {
   const { fx, trait, history, tagged, git } = scenario();
   try {

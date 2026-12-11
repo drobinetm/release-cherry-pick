@@ -7,7 +7,13 @@ const { readPsr4Map, psr4Paths } = require('./conflict-context');
 const defaultGit = createGit();
 
 const ADDED = new Set(['A', 'R', 'C']);
-const looksLikePath = (text) => /[\\/]/.test(text) && !/^[A-Za-z_][\w]*(\\[A-Za-z_]\w*)+$/.test(text) || /\.[a-z]{2,5}$/i.test(text);
+// A PHP class name (Vendor\\Pkg\\Name) is a symbol even though it has backslashes; anything with a
+// separator or a file extension is a path
+const CLASS_NAME = /^[A-Za-z_]\w*(\\[A-Za-z_]\w*)+$/;
+function looksLikePath(text) {
+  if (CLASS_NAME.test(text)) return false;
+  return /[\\/]/.test(text) || /\.[a-z]{2,5}$/i.test(text);
+}
 
 // What is missing, from the pre-checks and the model, as a list of needs:
 //   { label, path?, symbol?, search?, within? }
