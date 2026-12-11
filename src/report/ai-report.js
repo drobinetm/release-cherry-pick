@@ -26,7 +26,8 @@ function buildAiReportSection(aiResolved = [], heading = '###') {
     return '';
   }
 
-  const lines = [`${heading} AI conflict resolution`, '', 'Conflicts in this release were resolved by an AI model and must be reviewed by a person.', ''];
+  const by = (aiResolved.find(entry => entry.by) || {}).by;
+  const lines = [`${heading} AI conflict resolution`, '', by ? `Conflicts in this release were decided by ${by} and must be reviewed by a person.` : 'Conflicts in this release were resolved by an AI model and must be reviewed by a person.', ''];
   for (const entry of aiResolved) {
     lines.push(`- Commit \`${entry.commit.slice(0, 9)}\` ${entry.message}`);
     for (const file of entry.files) {
@@ -57,7 +58,8 @@ const hasDecided = (aiResolved = []) => decidedFiles(aiResolved).length > 0;
 function buildAiDecidedSection(aiResolved = [], heading = '###') {
   const files = decidedFiles(aiResolved);
   if (files.length === 0) return '';
-  const lines = [`${heading} AI decided`, '', 'The AI could not settle these files on its own; a person delegated the decision. Review every one of them before merging.', ''];
+  const by = (aiResolved.find(entry => entry.by) || {}).by;
+  const lines = [`${heading} AI decided`, '', by ? `Decided by ${by}: a person delegated these decisions. Review every one of them before merging.` : 'The AI could not settle these files on its own; a person delegated the decision. Review every one of them before merging.', ''];
   for (const file of files) {
     const report = file.report || {};
     lines.push(`- \`${file.path}\` (confidence: ${report.confidence || 'n/a'})`);

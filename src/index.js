@@ -32,6 +32,10 @@ program
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
+  .option('--host-dir <dir>', 'Host mode: the directory where the requests for the invoking agent are written and its responses read (default: a new directory under the OS temp dir; never inside the repository)')
+  .option('--host-wait <seconds>', 'Host mode: how long to wait for each answer before stopping with exit code 75 (default 900)')
+  .option('--host-agent <name>', 'Host mode: the name of the invoking agent, shown in the MR and the summary')
+  .option('--push', 'Host mode: allow pushing the release branch and opening the MR (nothing is pushed without it)')
   .option('--ai-mode <mode>', 'How the AI investigates while resolving conflicts: native (tool calling), protocol (JSON tool protocol, needs a 64k+ context) or prefetch (the tool investigates first); default: chosen from what the model supports')
   .option('--ai-decide', 'When the AI answers needs_human for a file, let it decide anyway (it is told the decision is delegated; every decision is listed with its assumptions for review). Needs --ai-resolve')
   .option('--no-ai-decide', 'When the AI answers needs_human, never offer to delegate the decision: the file stays pending')
@@ -49,7 +53,8 @@ program
       await runRelease(options);
     } catch (error) {
       logger.error(error.message);
-      process.exit(1);
+      // Host mode: the invoking agent did not answer in time (EX_TEMPFAIL): rerun with --resume
+      process.exit(error && error.exitCode === 75 ? 75 : 1);
     }
   });
 

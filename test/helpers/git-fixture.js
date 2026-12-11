@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawnSync, spawn } = require('node:child_process');
 
 const TOOL_DIR = path.resolve(__dirname, '..', '..');
 
@@ -93,9 +93,9 @@ function createFixture() {
 // The commit-by-commit strategy is the default of these tests; `options.files: true` runs the file-ownership strategy.
 // `options.ai` configures the fake provider: { responses: [text, ...], config: {...overrides} }; the
 // requests the tool made come back as `aiRequests` (parsed JSON bodies).
-function runRelease(fixture, args, answers = {}, options = {}) {
+function prepareRun(fixture, args, answers = {}, options = {}) {
   const configDir = path.join(fixture.root, 'config');
-  const env = { ...process.env, RELEASE_CHERRY_PICK_CONFIG_DIR: configDir, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' };
+  const env = { ...process.env, RELEASE_CHERRY_PICK_CONFIG_DIR: configDir, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com', RCP_HOST_POLL_MS: '40', ...(options.env || {}) };
 
   // The config file name is derived from the clone, so ask the tool where it expects it
   const configPath = execFileSync(process.execPath, ['-e', `
@@ -120,7 +120,13 @@ function runRelease(fixture, args, answers = {}, options = {}) {
   }
 
   const answerArgs = Object.entries(answers).flatMap(([name, value]) => ['--answer', `${name}=${JSON.stringify(value)}`]);
-  const result = spawnSync(process.execPath, [path.join(TOOL_DIR, 'scripts/sandbox/run-release.js'), '--work', fixture.work, ...(options.files ? [] : ['--by-commits']), ...aiArgs, ...answerArgs, ...args], { env, encoding: 'utf8' });
+  const argv = [path.join(TOOL_DIR, 'scripts/sandbox/run-release.js'), '--work', fixture.work, ...(options.files ? [] : ['--by-commits']), ...aiArgs, ...answerArgs, ...args];
+  return { env, argv, aiFile };
+}
+
+function runRelease(fixture, args, answers = {}, options = {}) {
+  const { env, argv, aiFile } = prepareRun(fixture, args, answers, options);
+  const result = spawnSync(process.execPath, argv, { env, encoding: 'utf8' });
   const requestsFile = aiFile && `${aiFile}.requests`;
   const aiRequests = requestsFile && fs.existsSync(requestsFile)
     ? fs.readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -128,4 +134,45 @@ function runRelease(fixture, args, answers = {}, options = {}) {
   return { code: result.status, out: `${result.stdout}${result.stderr}`, aiRequests };
 }
 
-module.exports = { createFixture, runRelease, git, TOOL_DIR };
+// The same run, not blocking: host mode needs the test to answer requests WHILE the tool waits.
+// `agent` is { dir, handler(request) -> response text | null } (see startAgent); resolves { code, out } when the tool exits.
+function runReleaseAsync(fixture, args, answers = {}, options = {}) {
+  const { env, argv } = prepareRun(fixture, args, answers, options);
+  const child = spawn(process.execPath, argv, { env });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { out += chunk; });
+  const done = new Promise(resolve => child.on('close', code => resolve({ code, out })));
+  return { child, done, output: () => out };
+}
+
+// A scripted "agent": answers every request-<n>[.retry-<k>].json of a run directory that has no response yet.
+// `handler(request, name)` returns the text to write to request.responseFile, or null to leave it unanswered.
+function startAgent(dir, handler, pollMs = 30) {
+  const answered = new Set();
+  const seen = [];
+  const tick = () => {
+    if (!fs.existsSync(dir)) return;
+    for (const name of fs.readdirSync(dir).filter(entry => /^request-\d+(\.retry-\d+)?\.json$/.test(entry)).sort()) {
+      if (answered.has(name)) continue;
+      let request;
+      try {
+        request = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      } catch {
+        continue;
+      }
+      answered.add(name);
+      seen.push({ name, request });
+      const text = handler(request, name);
+      if (text !== null && text !== undefined) {
+        const tmp = `${request.responseFile}.tmp`;
+        fs.writeFileSync(tmp, text);
+        fs.renameSync(tmp, request.responseFile);
+      }
+    }
+  };
+  const timer = setInterval(tick, pollMs);
+  return { seen, stop: () => clearInterval(timer) };
+}
+
+module.exports = { createFixture, runRelease, runReleaseAsync, startAgent, git, TOOL_DIR };

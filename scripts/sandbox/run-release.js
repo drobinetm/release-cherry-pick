@@ -29,6 +29,10 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--by-commits') options.byCommits = true;
   else if (arg === '--keep-on-conflict') options.keepOnConflict = true;
   else if (arg === '--ai-mode') options.aiMode = harness.rest[++i];
+  else if (arg === '--host-dir') options.hostDir = harness.rest[++i];
+  else if (arg === '--host-wait') options.hostWait = harness.rest[++i];
+  else if (arg === '--host-agent') options.hostAgent = harness.rest[++i];
+  else if (arg === '--push') options.push = true;
   else if (arg === '--ai-decide') options.aiDecide = true;
   else if (arg === '--no-ai-decide') options.aiDecide = false;
   else if (arg === '--accept-ai-decisions') options.acceptAiDecisions = true;
@@ -47,5 +51,5 @@ harness.require('src/workflow/release')
   .runRelease(options)
   .catch((error) => {
     console.error(error);
-    process.exit(1);
+    process.exit(error && error.exitCode === 75 ? 75 : 1);
   });

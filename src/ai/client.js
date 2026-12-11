@@ -140,6 +140,8 @@ async function resolveAiSettings(config, { purpose = 'text' } = {}) {
   // Conflict resolution may use its own model (ai.conflictModel: "provider/model"); a key saved for another provider is never sent to it
   const target = purpose === 'conflict' ? conflictTarget(config) : { providerId: String(config.ai.provider || DEFAULT_PROVIDER).toLowerCase(), model: config.ai.model, separate: false };
   const providerId = target.providerId;
+  // Host mode: the AI is the invoking agent; there is no provider, model or key to resolve
+  if (providerId === 'host') return { settings: { providerId: 'host', host: true, model: 'invoking-agent', apiKey: '', baseURL: '' } };
   const catalog = await loadProviderCatalog().catch(() => ({}));
   const providerEntry = catalog[providerId];
 
@@ -161,6 +163,7 @@ async function resolveAiSettings(config, { purpose = 'text' } = {}) {
 // One prompt in, the model's text out, through whichever provider the settings name
 async function completeText(settings, prompt, { maxTokens = DEFAULT_MAX_TOKENS, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const { providerId, apiKey, model, baseURL } = settings;
+  if (settings.host) throw new Error('host mode has no direct provider: the invoking agent answers through the run directory');
   if (providerId === 'anthropic' || (baseURL && baseURL.includes('api.anthropic.com'))) {
     return generateWithAnthropic({ apiKey, model, prompt, baseURL, maxTokens, timeoutMs });
   }

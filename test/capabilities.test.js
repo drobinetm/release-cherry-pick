@@ -138,7 +138,7 @@ test('the gate shows what the model can do once, warns about an unsuitable one, 
     lines.length = 0;
     await createAiConflictGate({ options: { aiResolve: false }, config: config() });
     assert.equal(lines.length, 0, 'nothing is shown when the AI will not be used');
-    await assert.rejects(createAiConflictGate({ options: { aiResolve: true, aiMode: 'magic' }, config: config() }), /--ai-mode must be native, protocol or prefetch/);
+    await assert.rejects(createAiConflictGate({ options: { aiResolve: true, aiMode: 'magic' }, config: config() }), /--ai-mode must be native, protocol, prefetch or host/);
   } finally {
     console.log = realLog;
     globalThis.fetch = realFetch;

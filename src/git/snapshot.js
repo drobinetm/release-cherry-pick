@@ -59,7 +59,10 @@ function unifiedDiff(cwd, before, after) {
     const b = path.join(dir, 'after');
     fs.writeFileSync(a, before || '');
     fs.writeFileSync(b, after || '');
-    return spawnSync('git', ['diff', '--no-index', '--no-color', '--', a, b], { cwd, encoding: 'utf8' }).stdout || '';
+    const out = spawnSync('git', ['diff', '--no-index', '--no-color', '--', a, b], { cwd, encoding: 'utf8' }).stdout || '';
+    // The temporary directory is random: keep it out of the text, so the same input always renders the same prompt (a host run
+    // that is resumed compares prompts to reuse its answers)
+    return out.split(`${dir.replace(/^\/+/, '')}/`).join('');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

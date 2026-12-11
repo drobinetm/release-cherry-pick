@@ -6,6 +6,8 @@ const { ConfigError } = require('../utils/errors');
 const { resolveAiSettings, completeText, createToolSession } = require('../ai/client');
 const { resolveCapabilities, describeCapabilities } = require('../ai/capabilities');
 const { computeBudgets } = require('../ai/budget');
+const { createHostChannel, resolveRunDir, DEFAULT_WAIT_SECONDS } = require('../ai/host');
+const { createGit } = require('../git/instance');
 
 // A resolved file can be as large as the file itself, so the answer needs far more room than the
 // MR text does
@@ -24,11 +26,41 @@ async function askWithInquirer(message) {
 // provider, model and key; then --ai-resolve authorizes it, --no-ai-resolve forbids it, and with
 // neither the user is asked, once, the first time a conflict needs it (default: no).
 //   { available, authorized(), complete(prompt), budget }
-async function createAiConflictGate({ options, config, ask = askWithInquirer }) {
+// Host mode: the invoking agent is the AI. No provider, model, key, third-party disclosure or consent screen: every decision is
+// handed over through the run directory (see ai/host.js) and the agent's answer goes through the same checks as a provider's.
+async function createHostGate({ options, onEvent = null }) {
+  const flag = options.aiResolve;
+  let repoRoot;
+  try {
+    repoRoot = String(await createGit().raw(['rev-parse', '--show-toplevel'])).trim() || null;
+  } catch {
+    repoRoot = null;
+  }
+  const waitSeconds = options.hostWait === undefined ? DEFAULT_WAIT_SECONDS : Number(options.hostWait);
+  if (!Number.isFinite(waitSeconds) || waitSeconds < 0) throw new ConfigError('--host-wait must be a number of seconds (0 or more)');
+  const { runId, runDir } = resolveRunDir({ hostDir: options.hostDir || null, repoRoot, runId: options.resume || null });
+  const channel = createHostChannel({ runDir, runId, waitSeconds, pollMs: Number(process.env.RCP_HOST_POLL_MS) || undefined, agent: options.hostAgent || null, onEvent });
+  logger.info('AI: decisions are made by the invoking agent (host mode); nothing is sent to a configured provider.');
+  logger.info(`host: run directory ${runDir} (requests are written there; answer each with response-<n>.json)`);
+  return {
+    host: channel,
+    hostAgent: options.hostAgent || null,
+    // Large budgets: the agent is not bound to a configured model's output limit
+    capabilities: { providerId: 'host', model: 'invoking-agent', toolCalling: false, structuredOutput: true, reasoning: false, contextWindow: 200000, maxOutput: 32000, mode: 'host', warnings: [], source: {} },
+    createToolSession: null,
+    available: flag !== false,
+    budget: { calls: 0 },
+    complete: (prompt, meta) => channel.request(prompt, meta),
+    async authorized() { return flag !== false; }
+  };
+}
+
+async function createAiConflictGate({ options, config, ask = askWithInquirer, onEvent = null }) {
+  if (options.aiMode === 'host' || (config && config.ai && config.ai.provider === 'host')) return createHostGate({ options, onEvent });
   const { settings, problem } = await resolveAiSettings(config, { purpose: 'conflict' });
   const flag = options.aiResolve;
   const forcedMode = ['native', 'protocol', 'prefetch'].includes(options.aiMode) ? options.aiMode : null;
-  if (options.aiMode && !forcedMode) throw new ConfigError(`--ai-mode must be native, protocol or prefetch (got "${options.aiMode}")`);
+  if (options.aiMode && !forcedMode) throw new ConfigError(`--ai-mode must be native, protocol, prefetch or host (got "${options.aiMode}")`);
 
   if (flag === true && !settings) {
     throw new ConfigError(`--ai-resolve needs AI to be configured: ${problem}`);

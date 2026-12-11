@@ -94,18 +94,21 @@ async function callWithTools({ tools, prompt, complete, budgets, label }) {
   }
 }
 
-async function callProvider(complete, prompt) {
+async function callProvider(complete, prompt, meta = {}) {
   try {
-    return { text: await complete(prompt) };
+    return { text: await complete(prompt, meta) };
   } catch (firstError) {
+    // The invoking agent did not answer in time: the whole run stops (and can be resumed), it is not a failed file
+    if (firstError && firstError.code === 'HOST_TIMEOUT') throw firstError;
     // Cut off at the token limit: asking again would be cut off at the same place
     if (firstError && firstError.code === 'AI_TRUNCATED') {
       return { error: `${firstError.message}: the file is too large for the AI to rewrite in one answer` };
     }
     logger.warn(`AI provider error (${firstError.message}); retrying once`);
     try {
-      return { text: await complete(prompt) };
+      return { text: await complete(prompt, meta) };
     } catch (secondError) {
+      if (secondError && secondError.code === 'HOST_TIMEOUT') throw secondError;
       return { error: secondError.message };
     }
   }
@@ -173,7 +176,10 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   const useTools = tools && (tools.mode === 'native' || tools.mode === 'protocol') && tools.toolbox;
   const answer = useTools
     ? await callWithTools({ tools, prompt, complete, budgets: limits.budgets || computeBudgets(), label })
-    : await callProvider(complete, prompt);
+    : await callProvider(complete, prompt, {
+      kind: feedback ? 'retry' : (decisive ? 'decide' : 'resolve'), mode: decisive ? 'decisive' : 'normal', file: file.path, taskId: input.values && input.values.taskId,
+      conflictType: input.values && input.values.conflictType, input, limits: { maxFileBytes: limits.maxFileBytes, answerMode: patchMode ? 'patch' : 'file' }
+    });
   if (answer.calls) {
     toolCalls = answer.calls;
     budget.toolCalls = (budget.toolCalls || 0) + toolCalls.length;

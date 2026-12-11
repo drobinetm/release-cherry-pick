@@ -91,25 +91,36 @@ async function runRelease(options = {}) {
   }
 
   // Feature 1: if AI is enabled but provider/model were never saved, ask now and persist
-  config = await ensureAiSettings(config);
-  // ...and make sure the user agreed to send task/commit data to that provider (asked once)
-  config = await ensureAiConsent(config);
+  // Host mode (--ai-mode host, or ai.provider "host"): the AI is the invoking agent, so there is no provider to pick and no
+  // third-party disclosure or consent screen
+  const hostMode = options.aiMode === 'host' || Boolean(config.ai && config.ai.provider === 'host');
+  if (!hostMode) {
+    config = await ensureAiSettings(config);
+    // ...and make sure the user agreed to send task/commit data to that provider (asked once)
+    config = await ensureAiConsent(config);
+  }
   // May the AI try to resolve cherry-pick conflicts? (--ai-resolve / --no-ai-resolve, else asked once)
   const aiGate = await createAiConflictGate({ options, config });
+  // MR titles and descriptions never go to the agent: they use the template
+  if (hostMode) config = { ...config, ai: { ...config.ai, enabled: false } };
+  const hostLabel = `the invoking agent${aiGate.hostAgent ? ` (${aiGate.hostAgent})` : ''}`;
 
   // Dry run: everything happens locally; nothing is pushed and no MR is created (--dry-run or release.dryRun)
   const dryRun = Boolean(options.dryRun || config.release.dryRun);
+  // Host mode never pushes nor opens an MR unless --push says so
+  const noRemote = dryRun || (hostMode && options.push !== true);
   if (dryRun) logger.warn('Dry run: branches are created locally, but nothing is pushed and no merge request is opened.');
 
   // Preflight: make sure we have a valid GitLab token before doing any GitLab work
-  if (config.release.autoCreateMR && !dryRun) {
+  if (hostMode && !dryRun && options.push !== true) logger.warn('Host mode: nothing is pushed and no merge request is opened unless you pass --push.');
+  if (config.release.autoCreateMR && !noRemote) {
     await gitlab.ensureAuthenticated(config);
   }
 
   // If a GitLab token is configured (or entered just above), reuse it to authenticate git
   // fetch/pull/push against origin too, so an HTTPS remote doesn't prompt for a username/password
   // on every git operation for the rest of this run.
-  if (!dryRun) await configureGitCredentials(config);
+  if (!noRemote) await configureGitCredentials(config);
 
   // Release checks out and pulls the staging branch, so make sure it exists before touching anything
   await assertStagingBranchExists(config.git.stagingBranch);
@@ -365,6 +376,18 @@ async function runRelease(options = {}) {
         // The commit-by-commit series failed: offer the final state of the task's files instead (see
         // git/snapshot.js). Returns a cherry-pick-like result when it worked, else null (the attempt
         // is left on the release branch for the caller to report and discard).
+        // Host mode: tell the agent where the release is (its requests carry repo.*)
+        const setHostContext = async (branch) => {
+          if (!aiGate.host) return;
+          const sourceRef = branchInfo.sourceRef || `origin/${branchInfo.branchName}`;
+          let sourceTip;
+          try {
+            sourceTip = String(await git.raw(['rev-parse', sourceRef])).trim();
+          } catch {
+            sourceTip = null;
+          }
+          aiGate.host.setContext({ task: taskId, releaseBranch: branch, baseRef: base || `origin/${stagingBranch}`, sourceRef, sourceTip, worktree: process.cwd() });
+        };
         // A partial ownership release (some files resolved, some pending): keep the local branch for a person or a
         // second run to finish? --keep-on-conflict / --no-keep-on-conflict, else asked (default yes). Never pushed.
         const keepPartialBranch = async (result) => {
@@ -404,6 +427,7 @@ async function runRelease(options = {}) {
             throw new GitError(`Could not recreate ${fresh.branch} for the snapshot: ${fresh.reason}`);
           }
           createdBranch = fresh.branch;
+          await setHostContext(createdBranch);
           unfinishedBranch = createdBranch;
 
           const useAi = aiGate.available && await aiGate.authorized();
@@ -431,7 +455,7 @@ async function runRelease(options = {}) {
             commitsAlreadyApplied: 0,
             conflicts: [],
             commits,
-            aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'snapshot', message: `final state of ${taskId}'s files`, files: applied.aiEntries }] : [],
+            aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'snapshot', message: `final state of ${taskId}'s files`, files: applied.aiEntries, by: aiGate.host ? hostLabel : undefined }] : [],
             snapshot: { files: applied.files.length, wiring: applied.wiring }
           };
         };
@@ -463,6 +487,7 @@ async function runRelease(options = {}) {
             return outcome('NO PROCEDE', releaseBranch.branch);
           }
           createdBranch = releaseBranch.branch;
+          await setHostContext(createdBranch);
           unfinishedBranch = createdBranch;
           if (signal.interrupted) return outcome('INTERRUPTED');
 
@@ -471,8 +496,8 @@ async function runRelease(options = {}) {
             // it's only a reserved name for this task — and the MR is opened straight from the
             // original source branch into staging, so GitLab (not this tool) does the actual merge.
             let mrLink = null;
-            if (dryRun) {
-              logger.info(`dry run: would push ${releaseBranch.branch} and open MR to ${stagingBranch}`);
+            if (noRemote) {
+              logger.info(`${dryRun ? 'dry run' : 'host mode (no --push)'}: would push ${releaseBranch.branch} and open MR to ${stagingBranch}`);
             } else if (config.release.autoCreateMR) {
               try {
                 await pushBranch(releaseBranch.branch);
@@ -571,7 +596,7 @@ async function runRelease(options = {}) {
               logger.success(`${taskId}: ${applied.files.length} file(s) applied by ownership (${applied.owned} owned, ${applied.shared} shared)`);
               return {
                 success: true, commitsCherryPicked: 1, commitsAlreadyApplied: 0, conflicts: [], commits,
-                aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'ownership', message: `files of ${taskId}`, files: applied.aiEntries }] : [],
+                aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'ownership', message: `files of ${taskId}`, files: applied.aiEntries, by: aiGate.host ? hostLabel : undefined }] : [],
                 ownershipReport: buildOwnershipReport(ownershipPlan.ownership, applied)
               };
             }
@@ -809,8 +834,8 @@ async function runRelease(options = {}) {
           // Create MR if configured: stacked releases target their dependency's release branch
           // (GitLab retargets it to staging when that MR is merged and its branch removed)
           let mrLink = null;
-          if (dryRun) {
-            logger.info(`dry run: would push ${releaseBranch.branch} and open MR to ${base || stagingBranch}`);
+          if (noRemote) {
+            logger.info(`${dryRun ? 'dry run' : 'host mode (no --push)'}: would push ${releaseBranch.branch} and open MR to ${base || stagingBranch}`);
           } else if (config.release.autoCreateMR) {
             try {
               await pushBranch(releaseBranch.branch);
@@ -836,7 +861,7 @@ async function runRelease(options = {}) {
                 aiResolved: cherryPickResult.aiResolved,
                 snapshot: cherryPickResult.snapshot || null,
                 ownership: cherryPickResult.ownershipReport || null,
-                aiNotice: aiGate.capabilities && aiGate.capabilities.warnings.length > 0 ? aiGate.capabilities.warnings.join('; ') : ''
+                aiNotice: aiGate.host ? `Conflicts were decided by ${hostLabel}, not by a configured provider; review them.` : (aiGate.capabilities && aiGate.capabilities.warnings.length > 0 ? aiGate.capabilities.warnings.join('; ') : '')
               });
               mrLink = mr.url;
             } catch (error) {
@@ -864,6 +889,8 @@ async function runRelease(options = {}) {
       } catch (error) {
         // Ctrl+C also kills the running git command, so its error is expected — just stop
         if (signal.interrupted) return outcome('INTERRUPTED');
+        // The invoking agent did not answer in time: stop the whole run (exit 75), it is not a failed task
+        if (error && error.code === 'HOST_TIMEOUT') throw error;
         logger.error(`Failed to process ${taskId}: ${error.message}`);
         releaseStatus.markNoProcede(taskId, createdBranch || expectedBranch, [error.message]);
         // Errors before the push leave an unpushed branch behind (push failures are handled above
