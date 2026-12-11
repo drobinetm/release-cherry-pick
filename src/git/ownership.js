@@ -88,6 +88,27 @@ function wiringTokens(file, content) {
   return [...tokens].filter(token => token.length >= 6);
 }
 
+// Is what a commit added already in `state`? Each run of consecutive added lines has to appear there as the same
+// consecutive lines (not just line by line: "}" or "return;" are everywhere)
+function alreadyContains(state, before, after) {
+  const beforeLines = new Set(String(before).split('\n'));
+  const runs = [];
+  let run = [];
+  for (const line of String(after).split('\n')) {
+    if (!beforeLines.has(line)) {
+      run.push(line);
+    } else if (run.length > 0) {
+      runs.push(run);
+      run = [];
+    }
+  }
+  if (run.length > 0) runs.push(run);
+  const meaningful = runs.filter(lines => lines.some(line => line.trim() !== ''));
+  if (meaningful.length === 0) return false;
+  const text = String(state);
+  return meaningful.every(lines => text.includes(lines.join('\n')));
+}
+
 // Class names an owned PHP file declares (the words that other files use to wire it)
 function declaredClasses(content) {
   return [...String(content).matchAll(/^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/gm)].map(match => match[1]);
@@ -185,10 +206,7 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
         if (step.conflict) {
           // The commit's change is already in the task's version (the same edit applied twice on the branch, or
           // carried by an earlier commit): nothing to report
-          const present = new Set(String(state).split('\n'));
-          const beforeLines = new Set(String(before).split('\n'));
-          const addedLines = String(after).split('\n').filter(line => line.trim() !== '' && !beforeLines.has(line));
-          if (addedLines.every(line => present.has(line))) continue;
+          if (alreadyContains(state, before, after)) continue;
           // Typically the same change applied twice on the branch, or an edit that overlaps another task's
           // hunks: left out, and reported so the file gets a human look
           warnings.push({ file, commit: commit.hash, subject: commit.subject, reason: 'does not apply cleanly onto the task version of the file; skipped' });
@@ -448,4 +466,5 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
   };
 }
 
-module.exports = { computeOwnership, referencesInText, declaredClasses, definesConstant, constantsIn, classNamesIn };
+module.exports = {
+  alreadyContains, computeOwnership, referencesInText, declaredClasses, definesConstant, constantsIn, classNamesIn };

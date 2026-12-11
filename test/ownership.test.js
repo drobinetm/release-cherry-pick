@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { simpleGit } = require('simple-git');
 const { createFixture } = require('./helpers/git-fixture');
-const { computeOwnership } = require('../src/git/ownership');
+const { computeOwnership, alreadyContains } = require('../src/git/ownership');
 const { applyOwnership, describeOwnership } = require('../src/git/ownership-apply');
 
 const PROVIDER = (listen, boot) => `<?php
@@ -225,6 +225,33 @@ test('a hunk that cannot be located is reported as not applicable and never beco
     assert.match(result.notApplicable[0].reason, /not in the file/);
     assert.doesNotMatch(seen.values.theirsContent, /deletes the file/);
     assert.match(seen.values.theirsContent, /class Sla/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('"already present" needs the added lines together, not just each one somewhere: common lines never hide a real change', () => {
+  const before = 'a\nb\n';
+  const after = 'a\nreturn;\n}\nb\n';
+  // every added line exists in the state, but not as the same consecutive block
+  assert.equal(alreadyContains('x\nreturn;\ny\n}\n', before, after), false);
+  assert.equal(alreadyContains('x\nreturn;\n}\ny\n', before, after), true);
+  assert.equal(alreadyContains('anything', 'same\n', 'same\n'), false, 'nothing added: not a reason to skip silently');
+});
+
+test('an add/add file with no AI stops the task naming the file, and a file missing on the tip is reported as not applicable', async () => {
+  const { fx, tagged, git } = addAddScenario();
+  try {
+    const ownership = await computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [{ hash: tagged, message: '[PB-T1] incomplete pivots are within' }] });
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-sla', 'staging');
+    const plain = await applyOwnership({ git, cwd: fx.work, sourceRef: 'origin/feature/PB-T1-sla', stagingBranch: 'staging', taskId: 'PB-T1', ownership });
+    assert.equal(plain.success, false);
+    assert.match(plain.reason, /app\/Sla\.php/);
+    assert.equal(fx.git('rev-list', '--count', 'staging..release/PB-T1-sla'), '0');
+
+    // the file is not on the tip of the source any more: reported, never silently dropped
+    const gone = await applyOwnership({ git, cwd: fx.work, sourceRef: 'staging~1', stagingBranch: 'staging', taskId: 'PB-T1', ownership });
+    assert.ok(gone.notApplicable.some(item => item.file === 'app/Sla.php' && /does not exist on the task branch tip/.test(item.reason)));
   } finally {
     fx.cleanup();
   }

@@ -76,7 +76,11 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     // to apply hunks on: a 2-way merge of the release version and the branch's tip version, for the AI or a person
     if (kind === 'shared' && baseContent === null && release !== null && ownership.addAdd && ownership.addAdd.has(file)) {
       const tip = await readBlob(git, sourceRef, file);
-      if (tip === null || tip === release) continue;
+      if (tip === null) {
+        result.notApplicable.push({ commit: target.hunks[0].commit, file, reason: 'the file does not exist on the task branch tip' });
+        continue;
+      }
+      if (tip === release) continue; // the release already has exactly the branch's version
       const marked = merge3(cwd, release, '', tip);
       conflicts.push({ file, kind: 'addadd', release, baseContent: null, synthetic: tip, marked: marked.conflict ? marked.content : null, unapplied: [], hunks: target.hunks });
       continue;
