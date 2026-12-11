@@ -325,7 +325,9 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
         result.wiring.push(item.file);
       }
       // What is still pending keeps its kind: a dependency stop (with its missing symbols) must not turn into a plain "needs a person"
-      const dependencyStops = stops.filter(stop => stop.kind === 'needs_dependency');
+      // ...but only while its file is still pending: one resolved in this step must not leave a stale stop behind
+      const stillPending = new Set(result.pending.map(item => item.file));
+      const dependencyStops = stops.filter(stop => stop.kind === 'needs_dependency' && stillPending.has(stop.file));
       const withDependency = new Set(dependencyStops.map(stop => stop.file));
       stops.length = 0;
       stops.push(...dependencyStops);

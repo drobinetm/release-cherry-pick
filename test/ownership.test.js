@@ -498,3 +498,27 @@ test('a kept partial branch does not hold a file that uses a constant the releas
     fx.cleanup();
   }
 });
+
+test('a dependency-stopped file is never offered for a decision, so its stop stays and is the one reported', async () => {
+  const { fx, tagged, git } = twoFilesScenario();
+  try {
+    const ownership = await twoFilesOwnership(fx, git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const resolveFile = async ({ filePath, input, decisive, humanAnswer }) => {
+      if (filePath === 'app/Other.php') {
+        if (!decisive && !humanAnswer) return { stop: { resolved: false, kind: 'needs_dependency', reason: 'needs Thing', missingSymbols: ['Thing'], needsCommits: [], file: filePath, files: [] } };
+        fs.writeFileSync(path.join(fx.work, filePath), input.ours.replace('/* staging */', '/* staging */ /* task */'));
+        await git.raw(['add', filePath]);
+        return { entry: { path: filePath, action: 'write', decisive: Boolean(decisive), report: {} } };
+      }
+      return { stop: { resolved: false, kind: 'needs_human', reason: 'unsure', questions: ['?'] } };
+    };
+    // Other.php stops on a dependency; the person answers it, and it gets resolved. Roles.php stays pending.
+    const result = await applyRoles(fx, git, ownership, { resolveFile, decide: async (items) => Object.fromEntries(items.map(item => [item.file, item.file === 'app/Other.php' ? { mode: 'answer', answer: 'ignore Thing' } : { mode: 'leave' }])) });
+    // a dependency stop is not offered for a decision at all, so Other.php stays pending with its stop
+    assert.equal(result.stop.kind, 'needs_dependency');
+    assert.deepEqual(result.pending.map(item => item.file).sort(), ['app/Other.php', 'app/Roles.php']);
+  } finally {
+    fx.cleanup();
+  }
+});
