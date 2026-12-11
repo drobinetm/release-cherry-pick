@@ -144,8 +144,8 @@ function extractClassReferences(lines) {
 }
 
 // PSR-4 map of the release branch's composer.json: [{ prefix, dirs }], longest prefix first
-async function readPsr4Map(git) {
-  const raw = await readBlob(git, 'HEAD', 'composer.json');
+async function readPsr4Map(git, rev = 'HEAD') {
+  const raw = await readBlob(git, rev, 'composer.json');
   if (!raw) return [];
   let composer;
   try {
@@ -313,6 +313,9 @@ module.exports = {
   findOrphanHunks,
   describeOrphans,
   extractClassReferences,
+  readPsr4Map,
+  psr4Paths,
+  treeFiles,
   findMissingSymbols,
   buildConflictInput
 };

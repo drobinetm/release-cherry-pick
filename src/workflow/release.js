@@ -21,6 +21,7 @@ const { generateMarkdownSummary } = require('../report/summary');
 const { offerDocs } = require('../doc/docs-flow');
 const { resolveDependencies, dependenciesExplainConflict } = require('./dependencies-flow');
 const { createAiConflictGate } = require('./ai-conflict-gate');
+const { expandCommitsWithClosure } = require('./closure-flow');
 const { resolveCommitConflicts } = require('./conflict-resolution');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles } = require('../report/ai-report');
@@ -244,6 +245,11 @@ async function runRelease(options = {}) {
   // --with-dependencies (release them) or --no-dependencies (report the task as BLOCKED)
   const dependencyMode = options.withDependencies ? 'yes' : (options.dependencies === false ? 'no' : 'ask');
   const maxDepth = resolveMaxDependencyDepth(options, config);
+  // Commit closure: besides the commits that carry the task ID, those its code depends on (see
+  // git/closure.js). --no-closure (or --no-dependencies) keeps the tagged commits only; with
+  // --with-dependencies the defaults are taken without asking.
+  const closureMode = options.closure === false || dependencyMode === 'no' ? 'off' : dependencyMode;
+  const closureDepth = Number.isInteger(config.release.closureMaxDepth) ? config.release.closureMaxDepth : 2;
   const git = createGit();
   const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
 
@@ -285,6 +291,17 @@ async function runRelease(options = {}) {
         if (commits && extraCommits.length > 0) {
           commits = await addCommits(branchInfo, commits, extraCommits, stagingBranch);
         }
+        // The task's closure: what its code depends on belongs to it even without its ID
+        let closure = null;
+        if (commits && closureMode !== 'off') {
+          const expanded = await expandCommitsWithClosure({
+            branchInfo, commits, explicitHashes: [...(branchInfo.extraHashes || []), ...extraCommits.map(commit => commit.hash)],
+            stagingBranch, mode: closureMode, maxDepth: closureDepth, releaseStatus, git
+          });
+          commits = expanded.commits;
+          closure = expanded.closure;
+        }
+        if (signal.interrupted) return outcome('INTERRUPTED');
 
         for (;;) {
           // Create release branch
@@ -361,7 +378,7 @@ async function runRelease(options = {}) {
             if (explained || !(await aiGate.authorized())) return null;
             return resolveCommitConflicts({
               git, cwd: process.cwd(), config, taskId, baseBranch: base || stagingBranch,
-              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget
+              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure
             });
           };
           const cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });

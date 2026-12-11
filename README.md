@@ -81,6 +81,9 @@ node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e
 # report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
 node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
 
+# Only the commits that carry the task ID, without growing them into the task's closure
+node src/index.js release --branches PB-123 --no-closure
+
 # Let the configured AI try to resolve cherry-pick conflicts (sends the conflicted files' source code)
 node src/index.js release --branches PB-123 --ai-resolve
 ```
@@ -92,6 +95,20 @@ In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted,
 A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+### Commit closure: what the task's code depends on
+
+Commits are found by their `[TASK-ID]` title, but a task's code also depends on commits that don't carry its ID (another author's engine, a Blade partial, a test helper): they never conflict, so nothing would notice them missing. Before creating the release branch the tool grows the chosen commits into the task's **closure** (`src/git/closure.js`, no AI), looking at the commits of the source branch that aren't on `staging`:
+
+| Reason | What it is | Default |
+|---|---|---|
+| `tagged` / `loose` | the task ID is in the subject / elsewhere in the message | on |
+| `file-closure` | untagged commits that touch files the selected commits touch, and the commits that **added** the files the selected code references (Blade `@include`/`@extends`/`view()`, `config()`, project PHP classes by `composer.json` PSR-4), repeated until nothing new appears (`release.closureMaxDepth`, default 2) | on |
+| `needed-by` | tagged for another task, but the task's code needs it (it adds a referenced file) | on |
+| `other-task` | tagged for another task, not needed | off |
+| `ignored` | lock-file churn, docs/specs-only, style/format-only (whitespace) and scratch/debug commits: never picked | off |
+
+Commits whose **patch is already on `staging`** under another SHA (squash, cherry-pick; `git cherry`) are listed as already on the base and not applied. When something was added you get one checkbox list grouped by reason (author, subject, files), in history order; `--with-dependencies` takes the defaults without asking, `--no-closure` (or `--no-dependencies`) keeps only the commits that carry the ID, as before. Commits given by hash are never ignored. The release summary notes the closure ("Commit closure: 12 commit(s) (5 tagged, 4 file-closure, 3 needed-by); 2 already on the base; 1 ignored").
 
 ### When a task depends on unreleased work
 
@@ -204,6 +221,7 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "mrSquash": true,
     "mrRemoveSourceBranch": true,
     "dependencyMaxDepth": 3,
+    "closureMaxDepth": 2,
     "verifyCommands": [],
     "branches": []
   }

@@ -59,6 +59,9 @@ const defaultConfig = {
     verifyCommands: [],
     // How many levels of unreleased dependencies a conflicting task may pull in (see --with-dependencies)
     dependencyMaxDepth: 3,
+    // Rounds of "commits that touch the same files / add what the code references" when growing a
+    // task's commits into its closure
+    closureMaxDepth: 2,
     branches: []
   }
 };

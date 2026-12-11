@@ -26,7 +26,7 @@ const releaseBranches = (fx) => [...fx.localBranches(), ...fx.remoteBranches()].
 test('answering "no" skips the task as BLOCKED and creates nothing', () => {
   const fx = dependencyFixture();
   try {
-    const { code, out } = runRelease(fx, ['-b', 'PB-2'], { releaseDependencies: false });
+    const { code, out } = runRelease(fx, ['--no-closure', '-b', 'PB-2'], { releaseDependencies: false });
     assert.equal(code, 0, out);
     assert.match(out, /PB-2 depends on: PB-1 \(1 commit\), plus 1 untagged commit/);
     assert.match(out, /⛔ \[PB-2\] release\/PB-2-child — BLOCKED/);
@@ -43,14 +43,14 @@ test('answering "no" skips the task as BLOCKED and creates nothing', () => {
 test('--no-dependencies blocks without asking; --with-dependencies releases them first, stacked', () => {
   const fx = dependencyFixture();
   try {
-    const off = runRelease(fx, ['-b', 'PB-2', '--no-dependencies']);
+    const off = runRelease(fx, ['--no-closure', '-b', 'PB-2', '--no-dependencies']);
     assert.equal(off.code, 0, off.out);
     assert.doesNotMatch(off.out, /Analyze\/release the dependencies first/);
     assert.match(off.out, /BLOCKED \(--no-dependencies\)|disabled \(--no-dependencies\)/);
     assert.deepEqual(releaseBranches(fx), []);
 
     // untagged commits are never taken along automatically: the retry conflicts on the helper
-    const on = runRelease(fx, ['-b', 'PB-2', '--with-dependencies']);
+    const on = runRelease(fx, ['--no-closure', '-b', 'PB-2', '--with-dependencies']);
     assert.equal(on.code, 0, on.out);
     assert.match(on.out, /✓ \[PB-1\] release\/PB-1-base — PROCEDE/);
     assert.match(on.out, /⚠ \[PB-2\] release\/PB-2-child — CONFLICT/);
@@ -67,7 +67,7 @@ test('picking the untagged commit releases both tasks, the second branch stacked
   const fx = dependencyFixture();
   try {
     const helper = fx.git('log', '--format=%H', '--grep=tweak module helper', 'origin/feature/PB-2-child');
-    const { code, out } = runRelease(fx, ['-b', 'PB-2'], { releaseDependencies: true, untaggedCommits: [helper] });
+    const { code, out } = runRelease(fx, ['--no-closure', '-b', 'PB-2'], { releaseDependencies: true, untaggedCommits: [helper] });
     assert.equal(code, 0, out);
     assert.match(out, /✓ \[PB-1\] release\/PB-1-base — PROCEDE/);
     assert.match(out, /✓ \[PB-2\] release\/PB-2-child — PROCEDE/);
