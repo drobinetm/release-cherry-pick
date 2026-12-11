@@ -33,7 +33,21 @@ function buildSnapshotSection(snapshot) {
   return `\n\n### Snapshot strategy\n\nThe commits of this task could not be applied one by one, so the final state of ${snapshot.files} file(s) was applied as a 3-way merge against the base, keeping only the task's own hunks${snapshot.wiring.length ? ` (shared files merged by the AI: ${snapshot.wiring.map(file => `\`${file}\``).join(', ')})` : ''}. Review the diff against the source branch.\n`;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null }) {
+function buildOwnershipSection(report) {
+  if (!report) return '';
+  const lines = ['', '', '### File-ownership strategy', '', `This release carries the task's files, not its commit series: **${report.owned} owned file(s)** (the task's own code) and **${report.shared.length} shared file(s)** where only the task's hunks were applied.`];
+  if (report.shared.length > 0) {
+    lines.push('', 'Shared files (only the task\'s hunks):', ...report.shared.slice(0, 30).map(item => `- \`${item.file}\` — ${item.hunks} hunk(s) from ${item.commits.join(', ')}`));
+  }
+  const reasons = Object.entries(report.leftByReason || {});
+  if (reasons.length > 0) lines.push('', `Left out (${report.leftOut} file(s) of the branch): ${reasons.map(([reason, count]) => `${count} ${reason}`).join('; ')}.`);
+  if (report.wiring.length > 0) lines.push('', `Merged by the AI because both sides changed them: ${report.wiring.map(file => `\`${file}\``).join(', ')}.`);
+  if (report.warnings.length > 0) lines.push('', 'Warnings:', ...report.warnings.map(item => `- ${item}`));
+  if (report.unresolved.length > 0) lines.push('', 'References the tool could not find on the branch (check them):', ...report.unresolved.map(item => `- ${item}`));
+  return `${lines.join('\n')}\n`;
+}
+
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null, ownership = null }) {
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits);
 
@@ -44,6 +58,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
   }
   mrDescription += buildDependenciesSection(dependencies);
   mrDescription += buildSnapshotSection(snapshot);
+  mrDescription += buildOwnershipSection(ownership);
 
   // Conflicts settled by the AI: a person must review them before this can merge, so the MR is a
   // Draft, labelled, and says what the model decided file by file
@@ -78,6 +93,7 @@ module.exports = {
   createMR,
   buildDependenciesSection,
   buildSnapshotSection,
+  buildOwnershipSection,
   buildFallbackTitle,
   buildFallbackDescription
 };

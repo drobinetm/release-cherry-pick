@@ -28,6 +28,8 @@ const { checkTreeParity, confirmUnexplainedDifferences } = require('../git/parit
 const { findUnknownColumns } = require('../git/schema-check');
 const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig } = require('./conflict-resolution');
 const { applySnapshot } = require('../git/snapshot');
+const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
+const { planOwnership } = require('./ownership-flow');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
@@ -264,6 +266,9 @@ async function runRelease(options = {}) {
   // When a series fails (renamed trees, missing intermediate states): apply the final state of the
   // task's files instead? --snapshot yes, --no-snapshot no, else asked once per task
   const snapshotMode = options.snapshot === true ? 'yes' : (options.snapshot === false ? 'no' : 'ask');
+  // Default strategy: the unit of selection is the FILE (owned files + only the task's hunks of shared ones).
+  // --by-commits (or --no-closure, or -l) keeps the commit-by-commit series
+  const strategy = options.byCommits || options.closure === false || options.listBranches ? 'commits' : 'files';
   const closureDepth = Number.isInteger(config.release.closureMaxDepth) ? config.release.closureMaxDepth : 2;
   const closureHubThreshold = Number.isInteger(config.release.closureHubThreshold) ? config.release.closureHubThreshold : 15;
   const closureOwnedPercent = Number.isInteger(config.release.closureOwnedPercent) ? config.release.closureOwnedPercent : 50;
@@ -325,7 +330,7 @@ async function runRelease(options = {}) {
         }
         // The task's closure: what its code depends on belongs to it even without its ID
         let closure = null;
-        if (commits && closureMode !== 'off') {
+        if (commits && closureMode !== 'off' && strategy === 'commits') {
           const expanded = await expandCommitsWithClosure({
             branchInfo, commits, explicitHashes: [...(branchInfo.extraHashes || []), ...extraCommits.map(commit => commit.hash)],
             stagingBranch, mode: closureMode, maxDepth: closureDepth, releaseStatus, git,
@@ -357,7 +362,9 @@ async function runRelease(options = {}) {
         // The commit-by-commit series failed: offer the final state of the task's files instead (see
         // git/snapshot.js). Returns a cherry-pick-like result when it worked, else null (the attempt
         // is left on the release branch for the caller to report and discard).
-        let snapshotTried = false;
+        let snapshotTried = strategy === 'files';
+        let ownershipPlan = null;
+        let ownershipAsked = false;
         // In 'ask' mode it is only offered when a plain text conflict doesn't explain the failure:
         // a renamed/deleted file, or prerequisites that don't exist on the base. --snapshot always tries.
         const maybeSnapshot = async (why, plausible) => {
@@ -367,7 +374,7 @@ async function runRelease(options = {}) {
           logger.warn(`${taskId}: applying its ${commits.length} commit(s) one by one failed (${why}).`);
           let accepted = snapshotMode === 'yes';
           if (!accepted) {
-            ({ accepted } = await inquirer.prompt([{
+            ({ useSnapshot: accepted } = await inquirer.prompt([{
               type: 'confirm', name: 'useSnapshot', default: false,
               message: `Apply the final state of the files of ${taskId} instead of its commit series (snapshot strategy)?`
             }]));
@@ -413,6 +420,19 @@ async function runRelease(options = {}) {
         };
 
         for (;;) {
+          // File ownership: what the task owns, decided read-only before any branch is created
+          if (strategy === 'files' && commits && commits.length > 0) {
+            ownershipPlan = await planOwnership({
+              git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, seeds: commits,
+              mode: ownershipAsked ? 'yes' : closureMode, ask: true
+            });
+            ownershipAsked = true;
+            if (!ownershipPlan.accepted) {
+              releaseStatus.markNoProcede(taskId, expectedBranch, ['The file list was declined']);
+              return outcome('NO PROCEDE', expectedBranch);
+            }
+          }
+          if (signal.interrupted) return outcome('INTERRUPTED');
           // Create release branch
           const releaseBranch = await createReleaseBranch(
             branchInfo.branchName,
@@ -492,7 +512,37 @@ async function runRelease(options = {}) {
               commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure
             });
           };
-          let cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
+          // The AI step shared by every strategy: only when authorized (--ai-resolve / the one-time gate)
+          const applyByFiles = async () => {
+            const useAi = aiGate.available && await aiGate.authorized();
+            const resolveFile = useAi
+              ? ({ filePath, input, done }) => resolveFileWithAi({
+                git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config),
+                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership'
+              })
+              : null;
+            const applied = await applyOwnership({
+              git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
+              baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile
+            });
+            if (applied.success) {
+              logger.success(`${taskId}: ${applied.files.length} file(s) applied by ownership (${applied.owned} owned, ${applied.shared} shared)`);
+              return {
+                success: true, commitsCherryPicked: 1, commitsAlreadyApplied: 0, conflicts: [], commits,
+                aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'ownership', message: `files of ${taskId}`, files: applied.aiEntries }] : [],
+                ownershipReport: buildOwnershipReport(ownershipPlan.ownership, applied)
+              };
+            }
+            await git.raw(['reset', '--hard', 'HEAD']);
+            return {
+              success: false, commitsCherryPicked: 0, commitsAlreadyApplied: 0,
+              conflicts: [{ commit: 'ownership', files: applied.wiring, unmerged: [], resolution: applied.stop || null, reason: applied.reason }],
+              commits
+            };
+          };
+          let cherryPickResult = strategy === 'files' && ownershipPlan
+            ? await applyByFiles()
+            : await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
           if (signal.interrupted) return outcome('INTERRUPTED');
 
           failure: if (!cherryPickResult.success) {
@@ -693,6 +743,10 @@ async function runRelease(options = {}) {
             logger.warn(`Could not compare the queries with the base schema: ${error.message}`);
           }
 
+          if (cherryPickResult.ownershipReport) {
+            const report = cherryPickResult.ownershipReport;
+            releaseStatus.addNote(taskId, `File-ownership strategy: ${report.owned} owned file(s) and ${report.shared.length} shared file(s) with only the task's hunks; ${report.leftOut} file(s) of the branch left out${report.wiring.length ? `; merged by the AI: ${report.wiring.join(', ')}` : ''}`);
+          }
           if (cherryPickResult.snapshot) {
             releaseStatus.addNote(taskId, `Snapshot strategy used: the final state of ${cherryPickResult.snapshot.files} file(s) was applied instead of the commit series${cherryPickResult.snapshot.wiring.length ? ` (merged by the AI: ${cherryPickResult.snapshot.wiring.join(', ')})` : ''}`);
           }
@@ -725,7 +779,8 @@ async function runRelease(options = {}) {
                 members: projectMembers,
                 dependencies: stacked,
                 aiResolved: cherryPickResult.aiResolved,
-                snapshot: cherryPickResult.snapshot || null
+                snapshot: cherryPickResult.snapshot || null,
+                ownership: cherryPickResult.ownershipReport || null
               });
               mrLink = mr.url;
             } catch (error) {

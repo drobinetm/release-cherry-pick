@@ -1,0 +1,102 @@
+'use strict';
+
+// End-to-end: the file-ownership strategy through the real release flow, with the AI conflict resolution
+// against a fake provider (no network). Fixtures D and E of the ownership work.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFixture, runRelease } = require('./helpers/git-fixture');
+const answers = require('./helpers/model-answers');
+
+const FILLER = Array.from({ length: 8 }, (_, index) => `# filler ${index}`).join('\n');
+const settings = (values) => values.map((value, index) => `section${index + 1}=${value}`).join(`\n${FILLER}\n`) + '\n';
+const releaseBranches = (fx) => [...fx.localBranches(), ...fx.remoteBranches()].filter(name => name.startsWith('release/'));
+// the harness answers every confirm with "no" unless told otherwise: accept the file list
+const accept = { acceptOwnership: true };
+const run = (fx, responses, args = []) => runRelease(fx, ['-b', 'PB-1', '--ai-resolve', ...args], accept, { files: true, ai: { responses } });
+
+// (D) a shared file where only 2 of the 5 changed sections belong to the task
+function sharedFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('settings', { 'settings.conf': settings(['a', 'a', 'a', 'a', 'a']) });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-1-x');
+  fx.commit('other feature touches sections 1, 3 and 5', { 'settings.conf': settings(['other', 'a', 'other', 'a', 'other']) });
+  fx.commit('[PB-1] sections 2 and 4', { 'settings.conf': settings(['other', 'task', 'other', 'task', 'other']) });
+  fx.push('feature/PB-1-x');
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('staging moves section 2', { 'settings.conf': settings(['a', 'staging', 'a', 'a', 'a']) });
+  fx.git('push', '-q', 'origin', 'staging');
+  return fx;
+}
+
+test('D: a conflict in a shared file reaches the AI with only the task\'s hunks and the ownership lists; the rest stays OURS', () => {
+  const fx = sharedFixture();
+  try {
+    const merged = settings(['a', 'staging+task', 'a', 'task', 'a']);
+    const { code, out, aiRequests } = run(fx, [answers.resolved('settings.conf', merged)]);
+    assert.equal(code, 0, out);
+    assert.match(out, /File ownership for PB-1: 0 owned file\(s\), 1 shared file\(s\) with only the task's 2 hunk/);
+    assert.match(out, /RESOLVED-BY-AI/);
+    assert.equal(fx.git('show', 'release/PB-1-x:settings.conf') + '\n', merged);
+    assert.equal(fx.git('rev-list', '--count', 'staging..release/PB-1-x'), '1');
+
+    assert.equal(aiRequests.length, 1);
+    const prompt = aiRequests[0].messages[0].content;
+    assert.match(prompt, /OWNERSHIP: a file in OWNED_FILES belongs entirely to the task/);
+    assert.match(prompt, /SHARED_FILES[^\n]*\n\s*settings\.conf\n\s+- @@/);
+    assert.match(prompt, /LEFT_OUT[^\n]*\n/);
+    // THEIRS carries the task's section changes and none of the other feature's
+    assert.ok(prompt.includes('section2=task') && prompt.includes('section4=task'));
+    assert.ok(!prompt.includes('section1=other') && !prompt.includes('section3=other') && !prompt.includes('section5=other'));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('D: without authorization the conflict is not resolved by the tool: the task is CONFLICT and nothing is created', () => {
+  const fx = sharedFixture();
+  try {
+    const { code, out, aiRequests } = runRelease(fx, ['-b', 'PB-1', '--no-ai-resolve'], accept, { files: true, ai: { responses: [] } });
+    assert.equal(code, 0, out);
+    assert.match(out, /CONFLICT/);
+    assert.equal(aiRequests.length, 0);
+    assert.deepEqual(releaseBranches(fx), []);
+    assert.equal(fx.git('status', '--porcelain'), '');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+// (E) the task adds a file that staging also added, differently: nothing to merge line by line
+function bothAddedFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.branch('feature/PB-1-x');
+  fx.commit('[PB-1] new report', { 'report.conf': 'mode=task\nowner=task\n' });
+  fx.push('feature/PB-1-x');
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('staging adds its own report', { 'report.conf': 'mode=staging\nretention=30\n' });
+  fx.git('push', '-q', 'origin', 'staging');
+  return fx;
+}
+
+test('E: a file the task adds that the release branch also has with other content goes to the AI, and needs_human leaves it to a person', () => {
+  const fx = bothAddedFixture();
+  try {
+    const question = 'report.conf exists on staging with retention=30; keep it or replace it with the task\'s version?';
+    const { code, out, aiRequests } = run(fx, [answers.needsHuman('report.conf', [question])]);
+    assert.equal(code, 0, out);
+    assert.match(out, /CONFLICT \(needs human\)/);
+    assert.ok(out.includes(question));
+    assert.deepEqual(releaseBranches(fx), []);
+    assert.equal(aiRequests.length, 1);
+    const prompt = aiRequests[0].messages[0].content;
+    assert.match(prompt, /retention=30/);
+    assert.match(prompt, /mode=task/);
+    assert.equal(fx.git('status', '--porcelain'), '');
+  } finally {
+    fx.cleanup();
+  }
+});

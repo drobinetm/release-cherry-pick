@@ -90,6 +90,7 @@ function createFixture() {
 // (the git modules bind to the working directory when they load), with every prompt auto-answered
 // by the sandbox harness. `answers` forces a prompt's answer by name. autoCreateMR is off, so
 // nothing is pushed and GitLab is never involved.
+// The commit-by-commit strategy is the default of these tests; `options.files: true` runs the file-ownership strategy.
 // `options.ai` configures the fake provider: { responses: [text, ...], config: {...overrides} }; the
 // requests the tool made come back as `aiRequests` (parsed JSON bodies).
 function runRelease(fixture, args, answers = {}, options = {}) {
@@ -119,7 +120,7 @@ function runRelease(fixture, args, answers = {}, options = {}) {
   }
 
   const answerArgs = Object.entries(answers).flatMap(([name, value]) => ['--answer', `${name}=${JSON.stringify(value)}`]);
-  const result = spawnSync(process.execPath, [path.join(TOOL_DIR, 'scripts/sandbox/run-release.js'), '--work', fixture.work, ...aiArgs, ...answerArgs, ...args], { env, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [path.join(TOOL_DIR, 'scripts/sandbox/run-release.js'), '--work', fixture.work, ...(options.files ? [] : ['--by-commits']), ...aiArgs, ...answerArgs, ...args], { env, encoding: 'utf8' });
   const requestsFile = aiFile && `${aiFile}.requests`;
   const aiRequests = requestsFile && fs.existsSync(requestsFile)
     ? fs.readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))

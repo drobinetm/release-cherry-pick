@@ -196,4 +196,4 @@ async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseB
   return result;
 }
 
-module.exports = { applySnapshot, merge3 };
+module.exports = { applySnapshot, merge3, unifiedDiff, isInside, isBinary };

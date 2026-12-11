@@ -92,6 +92,7 @@ node src/index.js release --branches PB-123 --ignore-existing
 
 # Include the commits that only share hub or shared files with the task, and other tasks' commits
 node src/index.js release --branches PB-123 --closure-all
+node src/index.js release --branches PB-123 --by-commits   # previous strategy: commit by commit, with the commit closure
 node src/index.js release --branches PB-123 --dry-run   # everything locally: nothing is pushed, no MR is created
 
 # Only the commits that carry the task ID, without growing them into the task's closure
@@ -152,6 +153,16 @@ Commits are found by their `[TASK-ID]` title, but a task's code also depends on 
 - a **hub** is a file touched by more than `release.closureHubThreshold` (default **15**) unreleased commits: the closure never grows through it — the task's own hunks in it come from the chosen commits;
 - a file is **owned** when a selected commit *adds* it, or at least `release.closureOwnedPercent` (default **50**) % of the unreleased commits touching it are already selected;
 - any other file the task touches is **shared** (it exists on the base and the task only edits it): it never recruits.
+
+### File ownership (default strategy)
+
+The unit of selection is the **file**, not the commit. For each task the tool computes, read-only, from the source tip:
+
+- **owned files** — files the task adds on the branch (added by a commit tagged with its ID) and everything an owned file needs that the base lacks: Blade views/partials/components, config files, PSR-4 classes (nested packages included), same-namespace classes, constants, consumers of owned code, and siblings in directories that are mostly owned. A file added only by commits tagged for **another** task is never owned unless an owned file references it.
+- **shared files** — files the base already has: only the task's **hunks** are taken (the hunks of its tagged commits, plus the hunks that wire an owned class, command, route or view into them: a schedule line, a binding, a menu entry, a route include). Wiring hunks of commits tagged for another task never count, and a reference found in a shared hunk never makes the referenced file owned (so another feature wired into the same provider does not leak in).
+- **left out** — everything else, each with its reason (not referenced by the task / belongs to another task / documentation, lock or scratch file / not on the source tip).
+
+You see the totals, the owned folders, the shared files with the commits that provide each hunk and what was left out, and confirm once (`--with-dependencies` takes it, `--no-dependencies` declines). The result is **one commit** on the release branch: owned files as they are on the task's version of the tip, shared files as branch point + only the task's hunks, both 3-way merged onto the release. The tool never resolves a conflict itself: anything that does not merge cleanly (an owned file that also changed on the release branch, a hunk that does not apply) goes through the same AI conflict flow as commits (`--ai-resolve` / the one-time authorization; the prompt INPUT carries OWNED_FILES, SHARED_FILES with the hunks to bring and their commits, LEFT_OUT and the release rules), or stops the task as CONFLICT (needs human). `--by-commits` (or `--no-closure`, or `-l`) keeps the commit-by-commit series. `node scripts/closure-report.js --repo <dir> --source <ref> --task <ID> --by-files [--reference <ref of a finished release>] [--expect-path p,…] [--expect-exclude-path text,…]` prints the owned/shared/left-out sets and compares them with a finished release's files, read-only.
 
 The untagged commits left out because they only share hub/shared files are the `shared` group: collapsed into a single, **off-by-default** choice in the list ("include all N shared commits — they come through hub files such as …"). The tool always prints the totals and the 10 hub files that kept commits out. `--closure-all` turns on the `shared` and `other-task` groups too. To tune the thresholds for a repository, or to see what a task's closure would be without releasing anything, `node scripts/closure-report.js --repo <dir> --source <ref> --task <ID> [--base staging] [--hub-threshold N] [--owned-percent N] [--list] [--expect-include h,… --expect-exclude h,… --expect-path p,…]` prints the counts by reason and the hub files, read-only.
 
