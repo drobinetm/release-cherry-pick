@@ -164,6 +164,8 @@ function startAgent(dir, handler, pollMs = 30) {
         continue;
       }
       answered.add(name);
+      // a request that already has its response (a resumed run's old file) is not open: a real agent skips it too
+      if (fs.existsSync(request.responseFile)) continue;
       seen.push({ name, request });
       const text = handler(request, name);
       if (text !== null && text !== undefined) {

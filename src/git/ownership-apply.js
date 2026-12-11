@@ -285,7 +285,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       await restore(item);
       // The rejection feedback goes to the retry only: a later pass (decisive, or with the person's answer) starts clean
       const retryInput = { ...input, values: { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` } };
-      outcome = await resolveFile({ filePath: item.file, input: retryInput, done, ...mode });
+      outcome = await resolveFile({ filePath: item.file, input: retryInput, done, ...mode, retry: true });
       if (outcome.stop) return outcome;
       missing = check();
       if (missing.length === 0) return outcome;

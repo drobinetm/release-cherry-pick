@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.host-request/v1",
+  "title": "release-cherry-pick host request",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "task",
+    "file",
+    "conflictType",
+    "mode",
+    "prompt",
+    "input",
+    "repo",
+    "outputSchema",
+    "rules",
+    "limits",
+    "responseFile"
+  ],
+  "properties": {
+    "schema": {
+      "const": "release-cherry-pick.host-request/v1"
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "n of request-<n>.json."
+    },
+    "kind": {
+      "enum": [
+        "resolve",
+        "decide",
+        "retry"
+      ],
+      "description": "retry: a rejected answer is being asked again (see retry)."
+    },
+    "task": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "file": {
+      "type": "string"
+    },
+    "conflictType": {
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "normal",
+        "decisive"
+      ],
+      "description": "decisive: a person delegated the decision (the prompt carries DELEGATED_DECISION)."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "The EXACT prompt to follow: the HOST block, then the validated prompt (with DELEGATED_DECISION, HUMAN_ANSWER, the rejection feedback when they apply)."
+    },
+    "promptBody": {
+      "type": "string",
+      "description": "The prompt without the HOST block."
+    },
+    "input": {
+      "type": "object",
+      "description": "The INPUT of the prompt as structured data.",
+      "properties": {
+        "oursContent": {
+          "type": "string"
+        },
+        "theirsContent": {
+          "type": "string"
+        },
+        "conflictedContent": {
+          "type": "string"
+        },
+        "commitDelta": {
+          "type": "string"
+        },
+        "ownedFiles": {
+          "type": "string"
+        },
+        "sharedFiles": {
+          "type": "string"
+        },
+        "leftOut": {
+          "type": "string"
+        },
+        "missingSymbols": {
+          "type": "string"
+        },
+        "anchorCheck": {
+          "type": "string"
+        },
+        "knownSymbols": {
+          "type": "string"
+        },
+        "followingCommits": {
+          "type": "string"
+        },
+        "taskClosure": {
+          "type": "string"
+        },
+        "commitsAlreadyOnBase": {
+          "type": "string"
+        },
+        "investigation": {
+          "type": "string"
+        },
+        "orphanHunks": {
+          "type": "object"
+        }
+      }
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "worktree",
+        "releaseBranch",
+        "baseRef",
+        "sourceRef",
+        "sourceTip"
+      ],
+      "properties": {
+        "worktree": {
+          "type": "string",
+          "description": "The working tree of the release. Do NOT edit it."
+        },
+        "releaseBranch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceTip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "description": "The JSON Schema of the answer (schemas/response.schema.json)."
+    },
+    "rules": {
+      "type": "string"
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "maxFileBytes": {
+          "type": "integer"
+        },
+        "answerMode": {
+          "enum": [
+            "file",
+            "patch"
+          ]
+        },
+        "waitSeconds": {
+          "type": "integer"
+        },
+        "retriesLeft": {
+          "type": "integer"
+        }
+      }
+    },
+    "responseFile": {
+      "type": "string",
+      "description": "The absolute path to write the answer to."
+    },
+    "retry": {
+      "type": "object",
+      "description": "Only on kind retry.",
+      "properties": {
+        "k": {
+          "type": "integer"
+        },
+        "of": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

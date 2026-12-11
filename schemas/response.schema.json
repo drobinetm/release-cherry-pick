@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.host-response/v1",
+  "title": "release-cherry-pick host response",
+  "description": "The JSON object the validated conflict prompt asks for, written to response-<n>.json (or response-<n>.retry-<k>.json). The tool validates it, applies it and runs its deterministic checks; nothing in it is executed.",
+  "type": "object",
+  "required": [
+    "status",
+    "confidence"
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "resolved",
+        "needs_human",
+        "needs_dependency"
+      ]
+    },
+    "file": {
+      "type": "string",
+      "description": "The path the answer is for (must equal request.file)."
+    },
+    "action": {
+      "enum": [
+        "write",
+        "drop",
+        "patch"
+      ],
+      "description": "write: the complete file in content. patch: patches, one per conflict region of conflictedContent. drop: only for documentation/specs."
+    },
+    "content": {
+      "type": "string",
+      "description": "The complete resolved file (action write)."
+    },
+    "patches": {
+      "type": "array",
+      "description": "action patch: exactly one entry per conflict region of conflictedContent, numbered 1.. in order of appearance.",
+      "items": {
+        "type": "object",
+        "required": [
+          "hunkIndex",
+          "replacement"
+        ],
+        "properties": {
+          "hunkIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "decision": {
+            "enum": [
+              "ours",
+              "theirs",
+              "both",
+              "merged",
+              "dropped"
+            ]
+          },
+          "replacement": {
+            "type": "string",
+            "description": "The exact lines that replace the region, without markers; an empty string removes it."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "hunks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kept_from_ours": {
+      "type": "string"
+    },
+    "carried_from_commit": {
+      "type": "string"
+    },
+    "ignored_from_theirs": {
+      "type": "string"
+    },
+    "missing_symbols": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_commits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "confidence": {
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "risk": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Judgement calls (required in decisive mode)."
+    },
+    "verify": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What a reviewer must verify."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "args": {},
+          "finding": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What the agent checked with its own tools before answering."
+    }
+  }
+}

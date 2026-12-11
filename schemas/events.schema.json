@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.events/v1",
+  "title": "release-cherry-pick events (NDJSON)",
+  "description": "With --json, stdout carries one JSON object per line; everything for people goes to stderr.",
+  "type": "object",
+  "required": [
+    "event",
+    "ts"
+  ],
+  "properties": {
+    "event": {
+      "enum": [
+        "plan",
+        "request",
+        "resolved",
+        "needs_decision",
+        "check_failed",
+        "summary",
+        "error"
+      ]
+    },
+    "ts": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "event": {
+          "const": "plan"
+        },
+        "plan": {
+          "$ref": "release-cherry-pick.plan/v1"
+        }
+      },
+      "required": [
+        "plan"
+      ],
+      "description": "The plan (--plan)."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "request"
+        },
+        "request": {
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "resolve",
+            "decide",
+            "retry"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "requestFile": {
+          "type": "string"
+        },
+        "responseFile": {
+          "type": "string"
+        },
+        "retry": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request",
+        "requestFile",
+        "responseFile"
+      ],
+      "description": "A request for the invoking agent was written."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "resolved"
+        },
+        "request": {
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "reused": {
+          "type": "boolean"
+        },
+        "usable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "description": "An answer was received (usable: it has the right shape; reused: it came from an earlier run) or a file was settled."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "needs_decision"
+        },
+        "prompt": {
+          "type": "object"
+        },
+        "template": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "prompt",
+        "template"
+      ],
+      "description": "A prompt has no answer: add template to the answers file and rerun. Exit code 3."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "check_failed"
+        },
+        "file": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "request": {
+          "type": "integer"
+        },
+        "retry": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "check",
+        "message"
+      ],
+      "description": "A deterministic check rejected an answer."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "summary"
+        },
+        "results": {
+          "type": "array"
+        },
+        "counts": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "results",
+        "counts"
+      ],
+      "description": "The end of the run."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "error"
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "exitCode": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "The run stopped with an error."
+    }
+  ]
+}

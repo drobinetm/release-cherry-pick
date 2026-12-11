@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.host-state/v1",
+  "title": "release-cherry-pick host state",
+  "description": "Written to <run dir>/state.json when --host-wait expires. Answer the request (write waitingFor) and run again with --resume <runId>.",
+  "type": "object",
+  "required": [
+    "runId",
+    "runDir",
+    "waitingFor",
+    "request",
+    "at"
+  ],
+  "properties": {
+    "runId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runDir": {
+      "type": "string"
+    },
+    "waitingFor": {
+      "type": "string",
+      "description": "The response file name that was missing."
+    },
+    "request": {
+      "type": "integer"
+    },
+    "at": {
+      "type": "string"
+    }
+  }
+}

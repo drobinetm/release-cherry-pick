@@ -9,6 +9,8 @@ const { parseModelResponse } = require('./conflict-result');
 const REQUEST_SCHEMA_ID = 'release-cherry-pick.host-request/v1';
 const PLAN_SCHEMA_ID = 'release-cherry-pick.plan/v1';
 const EVENTS_SCHEMA_ID = 'release-cherry-pick.events/v1';
+const RUN_SCHEMA_ID = 'release-cherry-pick.host-run/v1';
+const STATE_SCHEMA_ID = 'release-cherry-pick.host-state/v1';
 const RESPONSE_SCHEMA_ID = 'release-cherry-pick.host-response/v1';
 
 const STATUSES = ['resolved', 'needs_human', 'needs_dependency'];
@@ -167,6 +169,41 @@ const EVENTS_SCHEMA = {
   ]
 };
 
+// run.json: how a host run was started (what --resume reads)
+const RUN_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: RUN_SCHEMA_ID,
+  title: 'release-cherry-pick host run',
+  description: 'Written to <run dir>/run.json when a host run starts. --resume <runId> starts the same release again from it; the requests already answered are reused.',
+  type: 'object',
+  required: ['schema', 'runId', 'runDir', 'cwd', 'createdAt', 'options', 'resumes'],
+  properties: {
+    schema: { const: RUN_SCHEMA_ID }, runId: { type: 'string' }, runDir: { type: 'string' }, cwd: { type: ['string', 'null'], description: 'The repository the run was started in.' },
+    createdAt: { type: 'string' }, options: { type: 'object', description: 'The options of the run (answers points to a copy in the run directory).' }, resumes: { type: 'array', items: { type: 'string' } }
+  }
+};
+
+// state.json: what the run was waiting for when it timed out (exit code 75)
+const STATE_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: STATE_SCHEMA_ID,
+  title: 'release-cherry-pick host state',
+  description: 'Written to <run dir>/state.json when --host-wait expires. Answer the request (write waitingFor) and run again with --resume <runId>.',
+  type: 'object',
+  required: ['runId', 'runDir', 'waitingFor', 'request', 'at'],
+  properties: { runId: { type: ['string', 'null'] }, runDir: { type: 'string' }, waitingFor: { type: 'string', description: 'The response file name that was missing.' }, request: { type: 'integer' }, at: { type: 'string' } }
+};
+
+// File name (under schemas/) -> schema. scripts/write-schemas.js writes them; test/host-docs.test.js keeps the files identical.
+const SCHEMA_FILES = {
+  'request.schema.json': REQUEST_SCHEMA,
+  'response.schema.json': RESPONSE_SCHEMA,
+  'plan.schema.json': PLAN_SCHEMA,
+  'events.schema.json': EVENTS_SCHEMA,
+  'run.schema.json': RUN_SCHEMA,
+  'state.schema.json': STATE_SCHEMA
+};
+
 // The shape of an answer, before the acceptance rules: a message the agent can act on, or null
 function validateHostAnswer(text) {
   const parsed = parseModelResponse(text);
@@ -180,4 +217,4 @@ function validateHostAnswer(text) {
   return null;
 }
 
-module.exports = { REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, PLAN_SCHEMA_ID, EVENTS_SCHEMA_ID, EVENT_NAMES, REQUEST_SCHEMA, RESPONSE_SCHEMA, PLAN_SCHEMA, EVENTS_SCHEMA, validateHostAnswer };
+module.exports = { RUN_SCHEMA_ID, STATE_SCHEMA_ID, SCHEMA_FILES, RUN_SCHEMA, STATE_SCHEMA, REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, PLAN_SCHEMA_ID, EVENTS_SCHEMA_ID, EVENT_NAMES, REQUEST_SCHEMA, RESPONSE_SCHEMA, PLAN_SCHEMA, EVENTS_SCHEMA, validateHostAnswer };

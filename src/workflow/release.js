@@ -45,6 +45,20 @@ const { ConfigError, GitError } = require('../utils/errors');
 const MAX_MISSING_ROUNDS = 3;
 
 async function runRelease(options = {}) {
+  // --resume <runId>: the same release again from the saved run (answered requests are reused)
+  if (options.resume) {
+    const { prepareResume } = require('./host-run');
+    let repoRoot;
+    try {
+      repoRoot = String(await createGit().raw(['rev-parse', '--show-toplevel'])).trim();
+    } catch {
+      repoRoot = null;
+    }
+    options = prepareResume(options, { repoRoot });
+    // before the first line of output: with --json stdout carries only events
+    if (options.json) events.enable();
+    logger.info(`Resuming host run ${options.resume} (${options.hostDir}); the other options are the ones it was started with`);
+  }
   if (options.local && options.remote) {
     throw new ConfigError('--local and --remote cannot be used together');
   }
@@ -128,6 +142,17 @@ async function runRelease(options = {}) {
   const aiGate = planMode
     ? { available: false, budget: { calls: 0 }, capabilities: null, authorized: async () => false }
     : await createAiConflictGate({ options, config, onEvent: events.emit });
+  // How this run was started, so --resume can start it again
+  if (aiGate.host && !planMode) {
+    const { writeRunFile } = require('./host-run');
+    let repoRoot;
+    try {
+      repoRoot = String(await createGit().raw(['rev-parse', '--show-toplevel'])).trim();
+    } catch {
+      repoRoot = null;
+    }
+    writeRunFile({ runId: aiGate.host.runId, runDir: aiGate.host.runDir, repoRoot, options, answers: answersFile });
+  }
   // MR titles and descriptions never go to the agent: they use the template
   if (hostMode) config = { ...config, ai: { ...config.ai, enabled: false } };
   const hostLabel = `the invoking agent${aiGate.hostAgent ? ` (${aiGate.hostAgent})` : ''}`;
@@ -619,9 +644,9 @@ async function runRelease(options = {}) {
             }
             const toolCallsBefore = aiGate.budget.toolCalls || 0;
             const resolveFile = useAi
-              ? ({ filePath, input, done, decisive, humanAnswer }) => resolveFileWithAi({
+              ? ({ filePath, input, done, decisive, humanAnswer, retry }) => resolveFileWithAi({
                 git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config, aiGate.capabilities),
-                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer, tools
+                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer, tools, retry
               })
               : null;
             const applied = await applyOwnership({

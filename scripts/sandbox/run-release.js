@@ -34,6 +34,7 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--host-wait') options.hostWait = harness.rest[++i];
   else if (arg === '--host-agent') options.hostAgent = harness.rest[++i];
   else if (arg === '--push') options.push = true;
+  else if (arg === '--resume') options.resume = harness.rest[++i];
   else if (arg === '--answers') options.answers = harness.rest[++i];
   else if (arg === '--yes') options.yes = true;
   else if (arg === '--accept-defaults') options.acceptDefaults = true;

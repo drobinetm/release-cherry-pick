@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.host-run/v1",
+  "title": "release-cherry-pick host run",
+  "description": "Written to <run dir>/run.json when a host run starts. --resume <runId> starts the same release again from it; the requests already answered are reused.",
+  "type": "object",
+  "required": [
+    "schema",
+    "runId",
+    "runDir",
+    "cwd",
+    "createdAt",
+    "options",
+    "resumes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "release-cherry-pick.host-run/v1"
+    },
+    "runId": {
+      "type": "string"
+    },
+    "runDir": {
+      "type": "string"
+    },
+    "cwd": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The repository the run was started in."
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "options": {
+      "type": "object",
+      "description": "The options of the run (answers points to a copy in the run directory)."
+    },
+    "resumes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

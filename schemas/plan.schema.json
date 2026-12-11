@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.plan/v1",
+  "title": "release-cherry-pick plan",
+  "type": "object",
+  "required": [
+    "schema",
+    "generatedAt",
+    "strategy",
+    "ai",
+    "tasks",
+    "questions",
+    "answersTemplate"
+  ],
+  "properties": {
+    "schema": {
+      "const": "release-cherry-pick.plan/v1"
+    },
+    "generatedAt": {
+      "type": "string"
+    },
+    "strategy": {
+      "enum": [
+        "files",
+        "commits"
+      ]
+    },
+    "ai": {
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "host",
+            "provider",
+            "none"
+          ]
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "status",
+          "commits",
+          "expectedConflicts",
+          "checks"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "sourceBranch": {
+            "type": "string"
+          },
+          "sourceRef": {
+            "type": "string"
+          },
+          "releaseBranch": {
+            "type": "string"
+          },
+          "baseBranch": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "no-branch",
+              "no-commits",
+              "skipped"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "existingRelease": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "hash": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "strategy": {
+            "enum": [
+              "files",
+              "commits"
+            ]
+          },
+          "ownership": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Strategy files: owned (file, reason), shared (file, hunks, commits), addAdd, leftOut (total, byReason), unresolved, warnings."
+          },
+          "closure": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Strategy commits: selected, byReason, alreadyOnBase, hubs."
+          },
+          "expectedConflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "checks": {
+            "type": "object",
+            "description": "parity and schema are evaluated after the release branch exists (\"after-apply\")."
+          }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "name",
+          "type",
+          "message",
+          "default"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key to use in the answers file (name, or name@TASK when it is per task)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "enum": [
+              "confirm",
+              "list",
+              "rawlist",
+              "checkbox",
+              "checkbox-plus",
+              "autocomplete",
+              "input",
+              "password"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "default": {},
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {},
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "answersTemplate": {
+      "type": "object",
+      "description": "Every question with its default: edit it and pass it back with --answers."
+    }
+  }
+}

@@ -121,7 +121,7 @@ const needsHuman = (reason, extra = {}) => ({ resolved: false, kind: 'needs_huma
 // deterministic orphan check, one provider call, strict acceptance, then write + stage + verify.
 // Returns { entry } when the file is done, or { stop } with the result of the whole step (needs_human /
 // needs_dependency). Shared by the commit-by-commit flow and the snapshot strategy.
-async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '', decisive = false, humanAnswer = null, feedback = '', tools = null }) {
+async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '', decisive = false, humanAnswer = null, feedback = '', tools = null, retry = false }) {
   const label = filePath;
   const file = { path: filePath };
   const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
@@ -178,7 +178,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   const answer = useTools
     ? await callWithTools({ tools, prompt, complete, budgets: limits.budgets || computeBudgets(), label })
     : await callProvider(complete, prompt, {
-      kind: feedback ? 'retry' : (decisive ? 'decide' : 'resolve'), mode: decisive ? 'decisive' : 'normal', file: file.path, taskId: input.values && input.values.taskId,
+      kind: feedback || retry ? 'retry' : (decisive ? 'decide' : 'resolve'), mode: decisive ? 'decisive' : 'normal', file: file.path, taskId: input.values && input.values.taskId,
       conflictType: input.values && input.values.conflictType, input, limits: { maxFileBytes: limits.maxFileBytes, answerMode: patchMode ? 'patch' : 'file' }
     });
   if (answer.calls) {

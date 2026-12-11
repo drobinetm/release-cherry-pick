@@ -33,6 +33,7 @@ program
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
+  .option('--resume <runId>', 'Host mode: start again the release of an earlier host run (its id, or its directory) from where it stopped: the requests already answered are reused. The other options are the ones it was started with (only --host-wait, --host-agent, --json and --push can change)')
   .option('--answers <file>', 'Answer every prompt from a JSON file ({ "<prompt name>": value, "<prompt name>@<TASK-ID>": value }) so the run needs no TTY; a prompt without an answer stops the run with exit code 3 and says what to add')
   .option('--yes', 'Take the default of every prompt without an answer (only with --dry-run or --accept-defaults)')
   .option('--accept-defaults', 'Allow --yes outside --dry-run: you accept the defaults of every unanswered prompt')
