@@ -391,3 +391,110 @@ test('G: after applying, a class constant an owned file uses must exist in the r
     fx.cleanup();
   }
 });
+
+// The second pass starts clean, a dependency stop survives the decision step, declining leaves a clean index, and a kept
+// partial branch never holds a file that uses an undefined constant
+function twoFilesScenario() {
+  const s = rolesScenario();
+  const { fx } = s;
+  fx.git('checkout', '-q', 'feature/PB-T1-roles');
+  fx.commit('[PB-T1] second shared file', { 'app/Other.php': '<?php\nclass Other {}\n' });
+  fx.push('feature/PB-T1-roles');
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('staging has its own Other', { 'app/Other.php': '<?php\nclass Other { /* staging */ }\n' });
+  fx.git('push', '-q', 'origin', 'staging');
+  return s;
+}
+const twoFilesOwnership = (fx, git, tagged) => computeOwnership({ git, sourceRef: 'origin/feature/PB-T1-roles', stagingBranch: 'staging', taskId: 'PB-T1', seeds: [
+  { hash: tagged, message: '[PB-T1] dashboard' }, { hash: fx.git('rev-parse', 'origin/feature/PB-T1-roles'), message: '[PB-T1] second shared file' }
+] });
+const portRole = (input) => input.ours.replace("const AGENT = 'agent';", "const AGENT = 'agent';\n    const EXECUTIVE_ACCOUNT = 'executive_account';");
+
+test('the rejection feedback of a retry does not leak into the next pass', async () => {
+  const { fx, tagged, git } = rolesScenario();
+  try {
+    const ownership = await rolesOwnership(git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const seen = [];
+    const resolveFile = async ({ filePath, input, decisive }) => {
+      seen.push({ decisive: Boolean(decisive), message: input.values.commitMessage });
+      if (!decisive) {
+        fs.writeFileSync(path.join(fx.work, filePath), input.ours); // drops the promised hunk, twice
+        await git.raw(['add', filePath]);
+        return { entry: { action: 'write', file: filePath } };
+      }
+      return { stop: { resolved: false, kind: 'needs_human', reason: 'x', questions: [] } };
+    };
+    // first pass: the lazy answer is rejected and retried; it ends pending as needs_human, then the person delegates
+    await applyRoles(fx, git, ownership, { resolveFile, decide: async (items) => Object.fromEntries(items.map(item => [item.file, { mode: 'decide' }])) });
+    const decisivePass = seen.filter(call => call.decisive);
+    assert.equal(decisivePass.length, 1);
+    assert.doesNotMatch(decisivePass[0].message, /PREVIOUS ANSWER WAS REJECTED/);
+    assert.match(seen[1].message, /PREVIOUS ANSWER WAS REJECTED/, 'the retry itself carries it');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a dependency stop is not turned into a plain needs_human by the decision step', async () => {
+  const { fx, tagged, git } = twoFilesScenario();
+  try {
+    const ownership = await twoFilesOwnership(fx, git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const resolveFile = async ({ filePath }) => (filePath === 'app/Other.php'
+      ? { stop: { resolved: false, kind: 'needs_dependency', reason: 'needs Thing', missingSymbols: ['Thing'], needsCommits: [], file: filePath, files: [] } }
+      : { stop: { resolved: false, kind: 'needs_human', reason: 'unsure', questions: ['?'] } });
+    const result = await applyRoles(fx, git, ownership, { resolveFile, decide: async (items) => Object.fromEntries(items.map(item => [item.file, { mode: 'leave' }])) });
+    assert.equal(result.success, false);
+    assert.equal(result.stop.kind, 'needs_dependency');
+    assert.deepEqual(result.stop.missingSymbols, ['Thing']);
+    assert.deepEqual(result.pending.map(item => item.file).sort(), ['app/Other.php', 'app/Roles.php']);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('declining the AI decisions puts those files back and keeps only the other resolved ones in a clean partial commit', async () => {
+  const { fx, tagged, git } = twoFilesScenario();
+  try {
+    const ownership = await twoFilesOwnership(fx, git, tagged);
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const resolveFile = async ({ filePath, input, decisive }) => {
+      if (filePath === 'app/Other.php' && !decisive) return { stop: { resolved: false, kind: 'needs_human', reason: 'unsure', questions: [] } };
+      const content = filePath === 'app/Roles.php' ? portRole(input) : input.ours.replace('/* staging */', '/* staging */ /* task */');
+      fs.writeFileSync(path.join(fx.work, filePath), content);
+      await git.raw(['add', filePath]);
+      return { entry: { path: filePath, action: 'write', decisive: Boolean(decisive), report: {} } };
+    };
+    const result = await applyRoles(fx, git, ownership, {
+      resolveFile, keepPartial: true,
+      decide: async (items) => Object.fromEntries(items.map(item => [item.file, { mode: 'decide' }])),
+      confirmDecisions: async () => false
+    });
+    assert.equal(result.partial, true);
+    assert.deepEqual(result.pending.map(item => item.file), ['app/Other.php']);
+    assert.match(fx.git('show', 'HEAD:app/Roles.php'), /EXECUTIVE_ACCOUNT/);
+    assert.doesNotMatch(fx.git('show', 'HEAD:app/Other.php'), /task/, 'the declined decision is back to the base');
+    assert.equal(fx.git('status', '--porcelain'), '', 'nothing staged or modified is left behind');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a kept partial branch does not hold a file that uses a constant the release does not define', async () => {
+  const { fx, tagged, git } = twoFilesScenario();
+  try {
+    const ownership = await twoFilesOwnership(fx, git, tagged);
+    ownership.shared.delete('app/Roles.php'); // the hunk that defines EXECUTIVE_ACCOUNT never comes
+    fx.git('checkout', '-q', '-b', 'release/PB-T1-roles', 'staging');
+    const resolveFile = async () => ({ stop: { resolved: false, kind: 'needs_human', reason: 'unsure', questions: [] } });
+    const result = await applyRoles(fx, git, ownership, { resolveFile, keepPartial: true });
+    // the owned Dash.php (uses Roles::EXECUTIVE_ACCOUNT) is applied cleanly; Other.php is pending
+    assert.deepEqual(result.pending.map(item => item.file).sort(), ['app/Kpi/Dash.php', 'app/Other.php']);
+    assert.match(result.pending.find(item => item.file === 'app/Kpi/Dash.php').reason, /uses Roles::EXECUTIVE_ACCOUNT, which is not defined/);
+    assert.equal(fx.git('status', '--porcelain'), '');
+    assert.equal(result.partial, false, 'nothing is left to keep');
+  } finally {
+    fx.cleanup();
+  }
+});

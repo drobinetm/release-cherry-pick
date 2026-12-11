@@ -105,6 +105,18 @@ async function findMissingConstants({ git, cwd, files }) {
   return [...missing.values()];
 }
 
+// Puts a written file back as it is on the release branch (or removes it when the release has no such file)
+async function restoreToBase(git, file) {
+  let existed = true;
+  try {
+    await git.raw(['cat-file', '-e', `HEAD:${file}`]);
+  } catch {
+    existed = false;
+  }
+  if (existed) await git.raw(['checkout', 'HEAD', '--', file]);
+  else await git.raw(['rm', '-f', '--ignore-unmatch', '--', file]);
+}
+
 // `git` is on the release branch. `resolveFile` is the AI step (null when it is not authorized). Every file is processed
 // even when one needs a person: the result lists what was resolved and what is pending, and with `keepPartial` the
 // resolved files are committed while the pending ones stay as on the base.
@@ -218,8 +230,9 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       if (missing.length === 0) return outcome;
       const feedback = (items) => items.map(entry => `promised hunk ${entry.commit.slice(0, 9)} ${item.file} not present in the result: ${entry.missing.join(', ')}`).join('; ');
       await restore(item);
-      input.values = { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` };
-      outcome = await resolveFile({ filePath: item.file, input, done, ...mode });
+      // The rejection feedback goes to the retry only: a later pass (decisive, or with the person's answer) starts clean
+      const retryInput = { ...input, values: { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` } };
+      outcome = await resolveFile({ filePath: item.file, input: retryInput, done, ...mode });
       if (outcome.stop) return outcome;
       missing = check();
       if (missing.length === 0) return outcome;
@@ -298,7 +311,6 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
         }
         if (choice.mode !== 'decide' && choice.mode !== 'answer') continue;
         const mode = choice.mode === 'decide' ? { decisive: true } : { humanAnswer: choice.answer };
-        input.values = { ...input.values };
         const outcome = await resolveChecked(item, input, mode);
         const pending = result.pending.find(entry => entry.file === item.file);
         if (outcome.stop) {
@@ -312,8 +324,14 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
         result.aiEntries.push(outcome.entry);
         result.wiring.push(item.file);
       }
+      // What is still pending keeps its kind: a dependency stop (with its missing symbols) must not turn into a plain "needs a person"
+      const dependencyStops = stops.filter(stop => stop.kind === 'needs_dependency');
+      const withDependency = new Set(dependencyStops.map(stop => stop.file));
       stops.length = 0;
-      for (const pending of result.pending) stops.push({ resolved: false, kind: 'needs_human', reason: pending.reason, questions: pending.questions });
+      stops.push(...dependencyStops);
+      for (const pending of result.pending) {
+        if (!withDependency.has(pending.file)) stops.push({ resolved: false, kind: 'needs_human', reason: pending.reason, questions: pending.questions });
+      }
     }
   }
 
@@ -329,9 +347,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     }
     if (!(await confirmDecisions(reviews))) {
       for (const entry of decided) {
-        const item = conflicts.find(candidate => candidate.file === entry.path);
-        if (item.release === null) await git.raw(['rm', '-f', '--ignore-unmatch', '--', entry.path]);
-        else await git.raw(['checkout', 'HEAD', '--', entry.path]);
+        await restoreToBase(git, entry.path);
         result.pending.push({ file: entry.path, reason: 'the AI decision was not confirmed', questions: [] });
         result.files = result.files.filter(file => file.path !== entry.path);
         result.wiring = result.wiring.filter(file => file !== entry.path);
@@ -341,6 +357,18 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
   }
 
   if (result.pending.length > 0) {
+    // A kept partial branch must not hold files that use a constant nobody defines: those go back to the base too
+    if (keepPartial) {
+      const missingNow = await findMissingConstants({ git, cwd, files: result.files.filter(item => item.action !== 'delete').map(item => item.path) });
+      for (const usedBy of new Set(missingNow.map(item => item.usedBy))) {
+        const used = missingNow.filter(item => item.usedBy === usedBy).map(item => `${item.className.split('\\').pop()}::${item.constant}`).join(', ');
+        await restoreToBase(git, usedBy);
+        result.pending.push({ file: usedBy, reason: `uses ${used}, which is not defined on the release branch`, questions: [] });
+        result.files = result.files.filter(file => file.path !== usedBy);
+        result.wiring = result.wiring.filter(file => file !== usedBy);
+        result.aiEntries = result.aiEntries.filter(entry => entry.path !== usedBy);
+      }
+    }
     result.stop = stops.find(stop => stop.kind === 'needs_dependency') || stops[0] || null;
     result.reason = `${result.pending.length} file(s) need a person or more work: ${result.pending.map(item => item.file).join(', ')}`;
     if (keepPartial && (await git.raw(['diff', '--cached', '--name-only'])).trim() !== '') {
