@@ -10,8 +10,9 @@ const { simpleGit } = require('simple-git');
 const ALLOWED_ENVIRONMENT = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
 
 // Every simple-git instance in the app is created here so the allow-list above always applies.
-function createGit() {
-  return simpleGit({ allowEnvironment: ALLOWED_ENVIRONMENT });
+// `baseDir` (optional) points it at another repository than the working directory, for tools that read a fixture's repo.
+function createGit(baseDir) {
+  return simpleGit({ ...(baseDir ? { baseDir } : {}), allowEnvironment: ALLOWED_ENVIRONMENT });
 }
 
 module.exports = { createGit, ALLOWED_ENVIRONMENT };

@@ -1,0 +1,40 @@
+{
+  "expect": {
+    "status": "resolved",
+    "must_contain": [
+      "modern_flag"
+    ],
+    "must_not_contain": [
+      "legacy_flag"
+    ],
+    "files": [
+      "config/flags.conf"
+    ]
+  },
+  "file": "config/flags.conf",
+  "ours": "alpha=base\nstaging_flag=on\n",
+  "values": {
+    "taskId": "PB-1",
+    "baseBranch": "staging",
+    "commitHash": "ownership",
+    "commitSubject": "files of PB-1 (file-ownership strategy)",
+    "filePath": "config/flags.conf",
+    "conflictType": "ownership: 3-way merge (shared file)",
+    "commitMessage": "Two task commits: the second replaces what the first added.",
+    "commitDelta": "# commit 1111111 legacy flag\n@@ -1 +1,2 @@\n alpha=base\n+legacy_flag=on\n# commit 2222222 modern flag replaces it\n@@ -1,2 +1,2 @@\n alpha=base\n-legacy_flag=on\n+modern_flag=on\n",
+    "oursContent": "alpha=base\nstaging_flag=on\n",
+    "conflictedContent": "alpha=base\n<<<<<<< release\nstaging_flag=on\n=======\nmodern_flag=on\n>>>>>>> task\n",
+    "theirsContent": "alpha=base\nmodern_flag=on\n",
+    "missingSymbols": "(none)",
+    "anchorCheck": "(none)",
+    "knownSymbols": "(none)",
+    "followingCommits": "(none)",
+    "taskClosure": "(none)",
+    "commitsAlreadyOnBase": "(none)",
+    "ownedFiles": "(none)",
+    "sharedFiles": "config/flags.conf",
+    "leftOut": "(none)",
+    "investigation": "SYMBOL legacy_flag  [SUPERSEDED by 2222222 modern flag replaces it: the task's final state no longer has it]\n  history (source range): 1111111 \"legacy flag\" (adds); 2222222 \"modern flag replaces it\" (removes)\n  source tip: not present\n  OURS: does not have it",
+    "conventions": ""
+  }
+}

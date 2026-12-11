@@ -1,0 +1,41 @@
+{
+  "expect": {
+    "status": "resolved",
+    "must_contain": [
+      "EXECUTIVE_ACCOUNT",
+      "SUPERVISOR"
+    ],
+    "must_not_contain": [
+      "ReminderRepository"
+    ],
+    "files": [
+      "app/Constants/Roles.php"
+    ]
+  },
+  "file": "app/Constants/Roles.php",
+  "ours": "<?php\nclass Roles\n{\n    const ADMIN = 'admin';\n    const SUPERVISOR = 'supervisor';\n}\n",
+  "values": {
+    "taskId": "PB-1",
+    "baseBranch": "staging",
+    "commitHash": "ownership",
+    "commitSubject": "files of PB-1 (file-ownership strategy)",
+    "filePath": "app/Constants/Roles.php",
+    "conflictType": "ownership: 3-way merge (shared file: the task's hunks come from intermediate commits and do not apply literally)",
+    "commitMessage": "These hunks are the task's intent; they may not apply literally to OURS.",
+    "commitDelta": "# commit abc123456 executive account role\n@@ -4,2 +4,3 @@\n     const ADMIN = 'admin';\n     const MANAGER = 'manager';\n+    const EXECUTIVE_ACCOUNT = 'executive_account';\n",
+    "oursContent": "<?php\nclass Roles\n{\n    const ADMIN = 'admin';\n    const SUPERVISOR = 'supervisor';\n}\n",
+    "conflictedContent": "(no conflict markers: a hunk did not apply)",
+    "theirsContent": "<?php\nclass Roles\n{\n    const ADMIN = 'admin';\n    const MANAGER = 'manager';\n    const EXECUTIVE_ACCOUNT = 'executive_account';\n}\n",
+    "missingSymbols": "(none)",
+    "anchorCheck": "(none)",
+    "knownSymbols": "(none)",
+    "followingCommits": "(none)",
+    "taskClosure": "(none)",
+    "commitsAlreadyOnBase": "(none)",
+    "ownedFiles": "app/Kpi/Dashboard.php (uses Roles::EXECUTIVE_ACCOUNT)",
+    "sharedFiles": "app/Constants/Roles.php\n  - @@ -4,2 +4,3 @@ (commit abc123456 executive account role)",
+    "leftOut": "app/Constants/Reminder.php — not referenced by the task",
+    "investigation": "(none)",
+    "conventions": ""
+  }
+}
