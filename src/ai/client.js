@@ -1,6 +1,7 @@
 'use strict';
 
 const Anthropic = require('@anthropic-ai/sdk');
+const { conflictTarget } = require('./capabilities');
 const {
   DEFAULT_PROVIDER,
   loadProviderCatalog,
@@ -131,27 +132,30 @@ async function generateWithOpenAICompatible({ apiKey, model, prompt, baseURL, ma
 
 // Resolves provider, key, endpoint and model from the config. Returns { settings } when AI can be
 // used, or { problem } saying why not (callers decide whether that is a warning or an error).
-async function resolveAiSettings(config) {
+async function resolveAiSettings(config, { purpose = 'text' } = {}) {
   if (!config.ai || !config.ai.enabled) {
     return { problem: 'AI is disabled (ai.enabled is false)' };
   }
 
-  const providerId = String(config.ai.provider || DEFAULT_PROVIDER).toLowerCase();
+  // Conflict resolution may use its own model (ai.conflictModel: "provider/model"); a key saved for another provider is never sent to it
+  const target = purpose === 'conflict' ? conflictTarget(config) : { providerId: String(config.ai.provider || DEFAULT_PROVIDER).toLowerCase(), model: config.ai.model, separate: false };
+  const providerId = target.providerId;
   const catalog = await loadProviderCatalog().catch(() => ({}));
   const providerEntry = catalog[providerId];
 
-  const apiKey = resolveApiKey(config, providerId, providerEntry);
+  const keyConfig = target.separate ? { ...config, ai: { ...config.ai, apiKey: config.ai.conflictApiKey || '', baseURL: '' } } : config;
+  const apiKey = resolveApiKey(keyConfig, providerId, providerEntry);
   if (!apiKey) {
     const envHint = providerEntry ? ' or its env var' : '';
     return { problem: `no API key for ${providerId} (config.ai.apiKey${envHint})` };
   }
 
-  const model = config.ai.model;
+  const model = target.model;
   if (!model) {
     return { problem: 'no model saved in configuration' };
   }
 
-  return { settings: { providerId, apiKey, model, baseURL: resolveBaseURL(providerId, providerEntry, config) } };
+  return { settings: { providerId, apiKey, model, baseURL: resolveBaseURL(providerId, providerEntry, keyConfig) } };
 }
 
 // One prompt in, the model's text out, through whichever provider the settings name

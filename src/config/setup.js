@@ -395,6 +395,15 @@ async function setupWizard() {
       validate: (value) => value !== '' || 'Enter a language code or name'
     },
     {
+      type: 'input',
+      name: 'aiConflictModel',
+      message: 'Model used ONLY to resolve conflicts, as provider/model (empty = the one above; it reads and writes source code, so a model with tool calling, 64k+ context and 8k+ output works best):',
+      when: (answers) => answers.aiEnabled,
+      default: (config.ai && config.ai.conflictModel) || '',
+      filter: (value) => String(value || '').trim(),
+      validate: (value) => value === '' || /^[^/\s]+\/\S+$/.test(value) || 'Use provider/model, e.g. anthropic/claude-sonnet-4-5'
+    },
+    {
       type: 'confirm',
       name: 'autoCreateMR',
       message: 'Push release branches and create GitLab MRs automatically? (no = only prepare branches locally)',
@@ -464,6 +473,9 @@ async function setupWizard() {
           model: aiSelection.model,
           baseURL: aiSelection.baseURL || '',
           language: answers.aiLanguage,
+          conflictModel: answers.aiConflictModel || '',
+          conflictApiKey: (config.ai && config.ai.conflictApiKey) || '',
+          capabilities: (config.ai && config.ai.capabilities) || {},
           acknowledgedProvider
         }
       : {
@@ -473,6 +485,9 @@ async function setupWizard() {
           model: config.ai.model || '',
           baseURL: config.ai.baseURL || '',
           language: config.ai.language || 'es',
+          conflictModel: config.ai.conflictModel || '',
+          conflictApiKey: config.ai.conflictApiKey || '',
+          capabilities: config.ai.capabilities || {},
           acknowledgedProvider
         },
     release: {

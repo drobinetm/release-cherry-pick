@@ -44,7 +44,12 @@ const defaultConfig = {
     maxConflictFileBytes: 51200,
     maxConflictCalls: 30,
     // Calls where a person delegated the decision (--ai-decide); they have a limit of their own
-    maxDecisiveCalls: 15
+    maxDecisiveCalls: 15,
+    // Optional "provider/model" used ONLY to resolve conflicts (needs its own key: env var or conflictApiKey)
+    conflictModel: '',
+    conflictApiKey: '',
+    // Override of what the model can do: { toolCalling, structuredOutput, reasoning, contextWindow, maxOutput }
+    capabilities: {}
   },
   release: {
     autoCreateMR: true,

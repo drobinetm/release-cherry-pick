@@ -32,6 +32,7 @@ program
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
+  .option('--ai-mode <mode>', 'How the AI investigates while resolving conflicts: native (tool calling), protocol (JSON tool protocol, needs a 64k+ context) or prefetch (the tool investigates first); default: chosen from what the model supports')
   .option('--ai-decide', 'When the AI answers needs_human for a file, let it decide anyway (it is told the decision is delegated; every decision is listed with its assumptions for review). Needs --ai-resolve')
   .option('--no-ai-decide', 'When the AI answers needs_human, never offer to delegate the decision: the file stays pending')
   .option('--accept-ai-decisions', 'With --ai-decide: keep the AI\'s decisions without the final confirmation (they are still marked in the MR and the summary)')

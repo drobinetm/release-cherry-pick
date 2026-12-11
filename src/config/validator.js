@@ -62,6 +62,9 @@ function validateConfig(config, source = 'configuration') {
       expect(ai[key], `ai.${key}`, v => Number.isInteger(v) && v >= 0, 'a non-negative integer');
     }
     expect(ai.acknowledgedProvider, 'ai.acknowledgedProvider', isString, 'a string');
+    expect(ai.conflictModel, 'ai.conflictModel', v => v === '' || (typeof v === 'string' && /^[^/\s]+\/\S+$/.test(v)), 'empty, or "provider/model" (e.g. "anthropic/claude-sonnet-4-5")');
+    expect(ai.conflictApiKey, 'ai.conflictApiKey', isString, 'a string');
+    expect(ai.capabilities, 'ai.capabilities', v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([key, value]) => (['toolCalling', 'structuredOutput', 'reasoning'].includes(key) && typeof value === 'boolean') || (['contextWindow', 'maxOutput'].includes(key) && Number.isInteger(value) && value > 0)), 'an object with toolCalling/structuredOutput/reasoning (true or false) and contextWindow/maxOutput (positive integers)');
     expect(ai.language, 'ai.language', isNonEmptyString, 'a non-empty string (e.g. "es" or "en")');
 
     expect(release.autoCreateMR, 'release.autoCreateMR', isBoolean, 'true or false');

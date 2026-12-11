@@ -49,7 +49,7 @@ function buildOwnershipSection(report) {
   return `${lines.join('\n')}\n`;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null, ownership = null }) {
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null, ownership = null, aiNotice = '' }) {
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits);
 
@@ -69,6 +69,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
     title = `Draft: ${title.replace(/^\s*(draft:|\[draft\])\s*/i, '')}`;
   }
   mrDescription += aiResolved.length > 0 ? `\n\n${buildAiReportSection(aiResolved)}` : '';
+  mrDescription += aiResolved.length > 0 && aiNotice ? `\n\n> **AI model notice:** ${aiNotice}\n` : '';
   mrDescription += hasDecided(aiResolved) ? `\n\n${buildAiDecidedSection(aiResolved)}` : '';
 
   try {

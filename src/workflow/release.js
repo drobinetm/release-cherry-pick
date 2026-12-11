@@ -530,6 +530,7 @@ async function runRelease(options = {}) {
           // The AI step shared by every strategy: only when authorized (--ai-resolve / the one-time gate)
           const applyByFiles = async () => {
             const useAi = aiGate.available && await aiGate.authorized();
+            if (useAi && aiGate.capabilities && aiGate.capabilities.warnings.length > 0) releaseStatus.addNote(taskId, `AI model notice: ${aiGate.capabilities.warnings.join('; ')}`);
             const resolveFile = useAi
               ? ({ filePath, input, done, decisive, humanAnswer }) => resolveFileWithAi({
                 git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config),
@@ -813,7 +814,8 @@ async function runRelease(options = {}) {
                 dependencies: stacked,
                 aiResolved: cherryPickResult.aiResolved,
                 snapshot: cherryPickResult.snapshot || null,
-                ownership: cherryPickResult.ownershipReport || null
+                ownership: cherryPickResult.ownershipReport || null,
+                aiNotice: aiGate.capabilities && aiGate.capabilities.warnings.length > 0 ? aiGate.capabilities.warnings.join('; ') : ''
               });
               mrLink = mr.url;
             } catch (error) {

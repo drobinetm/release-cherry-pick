@@ -4,6 +4,7 @@ const inquirer = require('inquirer');
 const logger = require('../utils/logger');
 const { ConfigError } = require('../utils/errors');
 const { resolveAiSettings, completeText } = require('../ai/client');
+const { resolveCapabilities, describeCapabilities } = require('../ai/capabilities');
 
 // A resolved file can be as large as the file itself, so the answer needs far more room than the
 // MR text does
@@ -23,8 +24,10 @@ async function askWithInquirer(message) {
 // neither the user is asked, once, the first time a conflict needs it (default: no).
 //   { available, authorized(), complete(prompt), budget }
 async function createAiConflictGate({ options, config, ask = askWithInquirer }) {
-  const { settings, problem } = await resolveAiSettings(config);
+  const { settings, problem } = await resolveAiSettings(config, { purpose: 'conflict' });
   const flag = options.aiResolve;
+  const forcedMode = ['native', 'protocol', 'prefetch'].includes(options.aiMode) ? options.aiMode : null;
+  if (options.aiMode && !forcedMode) throw new ConfigError(`--ai-mode must be native, protocol or prefetch (got "${options.aiMode}")`);
 
   if (flag === true && !settings) {
     throw new ConfigError(`--ai-resolve needs AI to be configured: ${problem}`);
@@ -32,7 +35,16 @@ async function createAiConflictGate({ options, config, ask = askWithInquirer }) 
 
   let decision = flag === true ? true : (flag === false || !settings ? false : null);
 
+  // What the model can do decides how it is asked to investigate; shown once when the AI can be used in this run
+  let capabilities = null;
+  if (settings && flag !== false) {
+    capabilities = await resolveCapabilities(config, { forcedMode });
+    logger.info(describeCapabilities(capabilities));
+    for (const warning of capabilities.warnings) logger.warn(warning);
+  }
+
   return {
+    capabilities,
     available: Boolean(settings) && flag !== false,
     budget: { calls: 0 },
     complete: (prompt) => completeText(settings, prompt, { maxTokens: CONFLICT_MAX_TOKENS, timeoutMs: CONFLICT_TIMEOUT_MS }),
