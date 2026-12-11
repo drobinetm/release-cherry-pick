@@ -32,6 +32,10 @@ const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
 const { createDecisionHandlers } = require('./ai-decision-flow');
+const answers = require('../utils/answers');
+const events = require('../utils/events');
+const { buildTaskPlan, plannedQuestions, answersTemplate, formatPlan } = require('./plan');
+const { PLAN_SCHEMA_ID } = require('../ai/host-schemas');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
@@ -50,6 +54,25 @@ async function runRelease(options = {}) {
   if (options.withDependencies && options.dependencies === false) {
     throw new ConfigError('--with-dependencies and --no-dependencies cannot be used together');
   }
+  // Non-interactive operation (an agent without a TTY): --answers <file> answers every prompt, --yes takes the defaults (only with
+  // --dry-run or --accept-defaults), --plan answers with defaults and records the questions, --json prints NDJSON events on stdout
+  if (options.yes && !(options.dryRun || options.acceptDefaults)) {
+    throw new ConfigError('--yes needs --dry-run or --accept-defaults: defaults are only taken for you when nothing can be pushed, or when you say so');
+  }
+  const planMode = Boolean(options.plan);
+  let answersFile = {};
+  if (options.answers) {
+    try {
+      answersFile = JSON.parse(require('fs').readFileSync(options.answers, 'utf8'));
+    } catch (error) {
+      throw new ConfigError(`--answers ${options.answers} cannot be read as JSON: ${error.message}`, { cause: error });
+    }
+    if (answersFile === null || typeof answersFile !== 'object' || Array.isArray(answersFile)) throw new ConfigError('--answers must be a JSON object: { "<prompt name>": value, "<prompt name>@<TASK-ID>": value }');
+  }
+  if (options.json) events.enable();
+  const prompts = options.answers || options.yes || planMode || options.json
+    ? answers.install({ answers: answersFile, yes: Boolean(options.yes), record: planMode, fallbacks: { saveReport: false, generateDocs: false } })
+    : null;
   // --commits PB-123=abc1234,... : extra commits to cherry-pick per task (malformed values fail here)
   const commitsByTask = parseCommitSpecs(options.commits);
   // -b "PB-123[abc1234,def5678],PB-124": task IDs / branch names, each with optional extra commits
@@ -94,13 +117,17 @@ async function runRelease(options = {}) {
   // Host mode (--ai-mode host, or ai.provider "host"): the AI is the invoking agent, so there is no provider to pick and no
   // third-party disclosure or consent screen
   const hostMode = options.aiMode === 'host' || Boolean(config.ai && config.ai.provider === 'host');
+  const aiModeName = hostMode ? 'host' : (config.ai && config.ai.enabled ? 'provider' : 'none');
   if (!hostMode) {
     config = await ensureAiSettings(config);
     // ...and make sure the user agreed to send task/commit data to that provider (asked once)
     config = await ensureAiConsent(config);
   }
   // May the AI try to resolve cherry-pick conflicts? (--ai-resolve / --no-ai-resolve, else asked once)
-  const aiGate = await createAiConflictGate({ options, config });
+  // --plan creates nothing: no run directory, no provider call, no remote
+  const aiGate = planMode
+    ? { available: false, budget: { calls: 0 }, capabilities: null, authorized: async () => false }
+    : await createAiConflictGate({ options, config, onEvent: events.emit });
   // MR titles and descriptions never go to the agent: they use the template
   if (hostMode) config = { ...config, ai: { ...config.ai, enabled: false } };
   const hostLabel = `the invoking agent${aiGate.hostAgent ? ` (${aiGate.hostAgent})` : ''}`;
@@ -108,11 +135,11 @@ async function runRelease(options = {}) {
   // Dry run: everything happens locally; nothing is pushed and no MR is created (--dry-run or release.dryRun)
   const dryRun = Boolean(options.dryRun || config.release.dryRun);
   // Host mode never pushes nor opens an MR unless --push says so
-  const noRemote = dryRun || (hostMode && options.push !== true);
+  const noRemote = planMode || dryRun || (hostMode && options.push !== true);
   if (dryRun) logger.warn('Dry run: branches are created locally, but nothing is pushed and no merge request is opened.');
 
   // Preflight: make sure we have a valid GitLab token before doing any GitLab work
-  if (hostMode && !dryRun && options.push !== true) logger.warn('Host mode: nothing is pushed and no merge request is opened unless you pass --push.');
+  if (hostMode && !dryRun && !planMode && options.push !== true) logger.warn('Host mode: nothing is pushed and no merge request is opened unless you pass --push.');
   if (config.release.autoCreateMR && !noRemote) {
     await gitlab.ensureAuthenticated(config);
   }
@@ -289,6 +316,7 @@ async function runRelease(options = {}) {
   const git = createGit();
   const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
 
+  const plans = [];
   // Cleanup (return to the starting branch, delete empty release branches) runs when the loop
   // ends, if it throws, and on Ctrl+C
   await runInterruptible(async (signal) => {
@@ -301,11 +329,16 @@ async function runRelease(options = {}) {
     // and `depth` against runaway chains) and the task is retried on top of them.
     const processTask = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
       const { taskId } = branchInfo;
+      answers.setTask(taskId);
       const stagingBranch = config.git.stagingBranch;
       const expectedBranch = buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix);
       let createdBranch = null;
 
       if (branchInfo.missingReason) {
+        if (planMode) {
+          plans.push({ task: taskId, sourceBranch: branchInfo.branchName, status: 'no-branch', reason: branchInfo.missingReason, commits: [], expectedConflicts: [], checks: {} });
+          return outcome('PLANNED');
+        }
         logger.error(branchInfo.missingReason);
         releaseStatus.markNoProcede(taskId, expectedBranch, [branchInfo.missingReason]);
         return outcome('NO PROCEDE');
@@ -318,6 +351,10 @@ async function runRelease(options = {}) {
       // Is somebody already releasing this task? (release/*<ID>* on origin, open or merged MRs)
       const existing = await checkExistingRelease({ branchInfo, config, git, mode: options.ignoreExisting ? 'ignore' : 'ask' });
       if (existing.action === 'abort') {
+        if (planMode) {
+          plans.push({ task: taskId, sourceBranch: branchInfo.branchName, sourceRef: branchInfo.sourceRef || null, releaseBranch: expectedBranch, status: 'skipped', reason: existing.reason, existingRelease: { action: existing.action, reason: existing.reason }, commits: [], expectedConflicts: [], checks: {} });
+          return outcome('PLANNED');
+        }
         logger.warn(`${taskId}: ${existing.reason}. Nothing was created.`);
         releaseStatus.markSkipped(taskId, expectedBranch, existing.reason);
         return outcome('SKIPPED');
@@ -354,6 +391,11 @@ async function runRelease(options = {}) {
           closure = expanded.closure;
         }
         if (signal.interrupted) return outcome('INTERRUPTED');
+        // --plan stops here: everything it needs is known and nothing was created
+        if (planMode) {
+          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config }));
+          return outcome('PLANNED');
+        }
 
         // Missing prerequisites found while resolving conflicts are searched in the source history
         // and added once (one question per task), restarting the series with the enlarged set
@@ -530,7 +572,9 @@ async function runRelease(options = {}) {
                 mrLink = mr.url;
               } catch (error) {
                 if (signal.interrupted) return outcome('INTERRUPTED');
-                logger.warn(`Failed to create MR: ${error.message}`);
+                if (answers.isRunStopper(error)) throw error;
+                if (answers.isRunStopper(error)) throw error;
+              logger.warn(`Failed to create MR: ${error.message}`);
               }
             }
 
@@ -866,6 +910,7 @@ async function runRelease(options = {}) {
               mrLink = mr.url;
             } catch (error) {
               if (signal.interrupted) return outcome('INTERRUPTED');
+              if (answers.isRunStopper(error)) throw error;
               logger.warn(`Failed to create MR: ${error.message}`);
             }
           }
@@ -890,7 +935,7 @@ async function runRelease(options = {}) {
         // Ctrl+C also kills the running git command, so its error is expected — just stop
         if (signal.interrupted) return outcome('INTERRUPTED');
         // The invoking agent did not answer in time: stop the whole run (exit 75), it is not a failed task
-        if (error && error.code === 'HOST_TIMEOUT') throw error;
+        if (answers.isRunStopper(error)) throw error;
         logger.error(`Failed to process ${taskId}: ${error.message}`);
         releaseStatus.markNoProcede(taskId, createdBranch || expectedBranch, [error.message]);
         // Errors before the push leave an unpushed branch behind (push failures are handled above
@@ -913,8 +958,31 @@ async function runRelease(options = {}) {
     unfinishedBranch ? [...emptyBranches, unfinishedBranch] : emptyBranches
   ));
 
+  // --plan: nothing was created; print what is known and the questions a real run would ask
+  if (planMode) {
+    const seen = new Set();
+    const questions = [...(prompts ? prompts.recorded : []), ...plannedQuestions(plans, { strategy, hostOrAi: aiModeName !== 'none' })].filter(question => !seen.has(question.key) && seen.add(question.key));
+    const plan = { schema: PLAN_SCHEMA_ID, generatedAt: new Date().toISOString(), strategy, ai: { mode: aiModeName }, tasks: plans, questions, answersTemplate: answersTemplate(questions) };
+    if (prompts) prompts.restore();
+    events.emit({ event: 'plan', plan });
+    logger.log(formatPlan(plan));
+    if (!options.json) {
+      logger.log('\n--- plan (JSON) ---');
+      logger.log(JSON.stringify(plan, null, 2));
+    }
+    return plan;
+  }
+
   // Display summary
   releaseStatus.displaySummary();
+  {
+    const summary = releaseStatus.getSummary();
+    events.emit({
+      event: 'summary',
+      counts: { total: summary.total, procede: summary.procede, noProcede: summary.noProcede, conflict: summary.conflict, skipped: summary.skipped, blocked: summary.blocked, aiResolved: summary.aiResolved },
+      results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes }))
+    });
+  }
 
   // Optional final recap: just the release branches this run actually created and kept (PROCEDE),
   // handy for scripting/copy-paste instead of parsing the full status report above.
@@ -950,6 +1018,7 @@ async function runRelease(options = {}) {
   // AGENTS.md / RPD.md: generate the missing ones, update the tool-managed block of existing ones
   await offerDocs({ cwd: process.cwd(), releaseStatus });
 
+  if (prompts) prompts.restore();
   logger.success('Release process completed');
 }
 
@@ -974,10 +1043,11 @@ async function resolveTasksToBranches(tasks, branchPrefix = {}, branchNames = []
       if (superset) {
         logger.info(`${taskId}: ${superset} contains all the tagged commits of the other branch(es); it's the default`);
       }
-      const { chosen } = await inquirer.prompt([
+      answers.setTask(taskId);
+      const { chosenBranch: chosen } = await inquirer.prompt([
         {
           type: 'list',
-          name: 'chosen',
+          name: 'chosenBranch',
           message: `Select the branch for ${taskId}:`,
           choices: matches.map(name => ({ name: notes[name] ? `${name} — ${notes[name]}` : name, value: name })),
           default: superset || undefined
@@ -1055,10 +1125,11 @@ async function attachSourceRefs(branches, catalog, source) {
     const ahead = await countCommitsBetween(remoteRef, branchName);
     logger.warn(`${taskId}: local ${branchName} is missing ${behind} commit(s) that are on ${remoteRef}` +
       (ahead > 0 ? `, and has ${ahead} commit(s) not pushed` : ''));
-    const { chosen } = await inquirer.prompt([
+    answers.setTask(taskId);
+    const { chosenSource: chosen } = await inquirer.prompt([
       {
         type: 'list',
-        name: 'chosen',
+        name: 'chosenSource',
         message: `Which version of ${branchName} should be released?`,
         choices: [
           { name: `${remoteRef} (includes the ${behind} commit(s) from origin)`, value: remoteRef },

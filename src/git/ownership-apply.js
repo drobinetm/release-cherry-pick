@@ -5,6 +5,7 @@ const path = require('path');
 const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths, treeFiles } = require('./conflict-context');
 const { applyHunk, added, removed } = require('./hunks');
 const { buildInvestigation } = require('./investigation');
+const events = require('../utils/events');
 const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = require('./ownership');
 const { needsHuman } = require('../workflow/conflict-resolution');
 const { merge3, unifiedDiff, isInside, isBinary } = require('./snapshot');
@@ -280,6 +281,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
       let missing = check();
       if (missing.length === 0) return outcome;
       const feedback = (items) => items.map(entry => entry.text).join('; ');
+      for (const entry of missing) events.emit({ event: 'check_failed', file: item.file, check: entry.commit ? 'promised hunks' : 'imports', message: entry.text });
       await restore(item);
       // The rejection feedback goes to the retry only: a later pass (decisive, or with the person's answer) starts clean
       const retryInput = { ...input, values: { ...input.values, commitMessage: `${input.values.commitMessage} YOUR PREVIOUS ANSWER WAS REJECTED: ${feedback(missing)}. Carry these over (adapted to OURS) or answer needs_human naming what you cannot port.` } };

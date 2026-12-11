@@ -131,7 +131,7 @@ function runRelease(fixture, args, answers = {}, options = {}) {
   const aiRequests = requestsFile && fs.existsSync(requestsFile)
     ? fs.readFileSync(requestsFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
     : [];
-  return { code: result.status, out: `${result.stdout}${result.stderr}`, aiRequests };
+  return { code: result.status, out: `${result.stdout}${result.stderr}`, stdout: result.stdout, stderr: result.stderr, aiRequests };
 }
 
 // The same run, not blocking: host mode needs the test to answer requests WHILE the tool waits.
@@ -140,9 +140,11 @@ function runReleaseAsync(fixture, args, answers = {}, options = {}) {
   const { env, argv } = prepareRun(fixture, args, answers, options);
   const child = spawn(process.execPath, argv, { env });
   let out = '';
-  child.stdout.on('data', chunk => { out += chunk; });
-  child.stderr.on('data', chunk => { out += chunk; });
-  const done = new Promise(resolve => child.on('close', code => resolve({ code, out })));
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { out += chunk; stdout += chunk; });
+  child.stderr.on('data', chunk => { out += chunk; stderr += chunk; });
+  const done = new Promise(resolve => child.on('close', code => resolve({ code, out, stdout, stderr })));
   return { child, done, output: () => out };
 }
 

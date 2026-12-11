@@ -13,6 +13,7 @@
 const { setup } = require('./harness');
 
 const harness = setup(process.argv.slice(2), { confirmDefault: false });
+const events = harness.require('src/utils/events');
 
 const options = {};
 for (let i = 0; i < harness.rest.length; i++) {
@@ -33,6 +34,11 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--host-wait') options.hostWait = harness.rest[++i];
   else if (arg === '--host-agent') options.hostAgent = harness.rest[++i];
   else if (arg === '--push') options.push = true;
+  else if (arg === '--answers') options.answers = harness.rest[++i];
+  else if (arg === '--yes') options.yes = true;
+  else if (arg === '--accept-defaults') options.acceptDefaults = true;
+  else if (arg === '--plan') options.plan = true;
+  else if (arg === '--json') options.json = true;
   else if (arg === '--ai-decide') options.aiDecide = true;
   else if (arg === '--no-ai-decide') options.aiDecide = false;
   else if (arg === '--accept-ai-decisions') options.acceptAiDecisions = true;
@@ -50,6 +56,7 @@ for (let i = 0; i < harness.rest.length; i++) {
 harness.require('src/workflow/release')
   .runRelease(options)
   .catch((error) => {
-    console.error(error);
-    process.exit(error && error.exitCode === 75 ? 75 : 1);
+    events.emit({ event: 'error', code: (error && error.code) || 'ERROR', message: error.message, exitCode: (error && error.exitCode) || 1 });
+    console.error(error && error.exitCode ? error.message : error);
+    process.exit((error && error.exitCode) || 1);
   });

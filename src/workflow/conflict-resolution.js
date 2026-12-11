@@ -8,6 +8,7 @@ const { getDefaultConfig } = require('../config/defaults');
 const { renderConflictPrompt, renderDecisivePrompt } = require('../ai/conflict-prompt');
 const { computeBudgets, chooseAnswerMode } = require('../ai/budget');
 const { runToolLoop } = require('../ai/tool-loop');
+const events = require('../utils/events');
 const {
   parseModelResponse,
   evaluateModelResult,
@@ -190,6 +191,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
 
   const parsed = parseModelResponse(answer.text);
   if (parsed.error) {
+    events.emit({ event: 'check_failed', file: file.path, check: 'answer shape', message: parsed.error });
     return { stop: needsHuman(`invalid AI answer for ${label}: ${parsed.error}`, { files: done }) };
   }
   const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours, marked: input.conflicted }, { decisive });
@@ -210,6 +212,8 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
     };
   }
   if (verdict.outcome === 'needs_human') {
+    // The model asking for a person is a decision request; a "resolved" that the rules refuse is a failed check
+    if (parsed.result.status === 'resolved') events.emit({ event: 'check_failed', file: file.path, check: 'acceptance rules', message: verdict.reason });
     return { stop: needsHuman(`${label}: ${verdict.reason}`, { questions: verdict.questions, files: done }) };
   }
 
@@ -229,9 +233,11 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   for (const template of verifyCommands) {
     const check = await runVerifyCommand(template, file.path, cwd);
     if (!check.ok) {
+      events.emit({ event: 'check_failed', file: file.path, check: 'verify command', message: `${check.command}${check.output ? `: ${check.output}` : ''}` });
       return { stop: needsHuman(`the verify command "${check.command}" failed for ${label}${check.output ? `: ${check.output}` : ''}`, { files: done }) };
     }
   }
+  events.emit({ event: 'resolved', file: file.path, action: 'write', source: 'ai', decisive: Boolean(decisive) });
   return { entry: { path: file.path, action: 'write', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive } };
 }
 

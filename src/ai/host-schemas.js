@@ -7,6 +7,8 @@ const { parseModelResponse } = require('./conflict-result');
 // scripts/write-schemas.js, and test/host-schemas.test.js keeps them identical).
 
 const REQUEST_SCHEMA_ID = 'release-cherry-pick.host-request/v1';
+const PLAN_SCHEMA_ID = 'release-cherry-pick.plan/v1';
+const EVENTS_SCHEMA_ID = 'release-cherry-pick.events/v1';
 const RESPONSE_SCHEMA_ID = 'release-cherry-pick.host-response/v1';
 
 const STATUSES = ['resolved', 'needs_human', 'needs_dependency'];
@@ -99,6 +101,72 @@ const REQUEST_SCHEMA = {
   }
 };
 
+const questionSchema = {
+  type: 'object',
+  required: ['key', 'name', 'type', 'message', 'default'],
+  properties: {
+    key: { type: 'string', description: 'The key to use in the answers file (name, or name@TASK when it is per task).' },
+    name: { type: 'string' }, task: { type: ['string', 'null'] }, type: { enum: ['confirm', 'list', 'rawlist', 'checkbox', 'checkbox-plus', 'autocomplete', 'input', 'password'] },
+    message: { type: 'string' }, default: {}, choices: { type: 'array', items: { type: 'object', properties: { value: {}, label: { type: 'string' } } } }
+  }
+};
+
+// What --plan prints (and the payload of the plan event): everything known without creating anything
+const PLAN_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: PLAN_SCHEMA_ID,
+  title: 'release-cherry-pick plan',
+  type: 'object',
+  required: ['schema', 'generatedAt', 'strategy', 'ai', 'tasks', 'questions', 'answersTemplate'],
+  properties: {
+    schema: { const: PLAN_SCHEMA_ID },
+    generatedAt: { type: 'string' },
+    strategy: { enum: ['files', 'commits'] },
+    ai: { type: 'object', required: ['mode'], properties: { mode: { enum: ['host', 'provider', 'none'] } } },
+    tasks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['task', 'status', 'commits', 'expectedConflicts', 'checks'],
+        properties: {
+          task: { type: 'string' }, sourceBranch: { type: 'string' }, sourceRef: { type: 'string' }, releaseBranch: { type: 'string' }, baseBranch: { type: 'string' },
+          status: { enum: ['ready', 'no-branch', 'no-commits', 'skipped'] }, reason: { type: ['string', 'null'] },
+          existingRelease: { type: ['object', 'null'] },
+          commits: { type: 'array', items: { type: 'object', properties: { hash: { type: 'string' }, subject: { type: 'string' } } } },
+          strategy: { enum: ['files', 'commits'] },
+          ownership: { type: ['object', 'null'], description: 'Strategy files: owned (file, reason), shared (file, hunks, commits), addAdd, leftOut (total, byReason), unresolved, warnings.' },
+          closure: { type: ['object', 'null'], description: 'Strategy commits: selected, byReason, alreadyOnBase, hubs.' },
+          expectedConflicts: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, kind: { type: 'string' }, why: { type: 'string' } } } },
+          checks: { type: 'object', description: 'parity and schema are evaluated after the release branch exists ("after-apply").' }
+        }
+      }
+    },
+    questions: { type: 'array', items: questionSchema },
+    answersTemplate: { type: 'object', description: 'Every question with its default: edit it and pass it back with --answers.' }
+  }
+};
+
+// One line of --json output (NDJSON)
+const EVENT_NAMES = ['plan', 'request', 'resolved', 'needs_decision', 'check_failed', 'summary', 'error'];
+const EVENTS_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: EVENTS_SCHEMA_ID,
+  title: 'release-cherry-pick events (NDJSON)',
+  description: 'With --json, stdout carries one JSON object per line; everything for people goes to stderr.',
+  type: 'object',
+  required: ['event', 'ts'],
+  properties: { event: { enum: EVENT_NAMES }, ts: { type: 'string' } },
+  oneOf: [
+    { properties: { event: { const: 'plan' }, plan: { $ref: PLAN_SCHEMA_ID } }, required: ['plan'], description: 'The plan (--plan).' },
+    { properties: { event: { const: 'request' }, request: { type: 'integer' }, kind: { enum: ['resolve', 'decide', 'retry'] }, file: { type: 'string' }, requestFile: { type: 'string' }, responseFile: { type: 'string' }, retry: { type: 'integer' } }, required: ['request', 'requestFile', 'responseFile'], description: 'A request for the invoking agent was written.' },
+    { properties: { event: { const: 'resolved' }, request: { type: 'integer' }, file: { type: 'string' }, reused: { type: 'boolean' }, usable: { type: 'boolean' } }, required: ['file'], description: 'An answer was received (usable: it has the right shape; reused: it came from an earlier run) or a file was settled.' },
+    { properties: { event: { const: 'needs_decision' }, prompt: { type: 'object' }, template: { type: 'object' } }, required: ['prompt', 'template'], description: 'A prompt has no answer: add template to the answers file and rerun. Exit code 3.' },
+    { properties: { event: { const: 'check_failed' }, file: { type: 'string' }, check: { type: 'string' }, message: { type: 'string' }, request: { type: 'integer' }, retry: { type: 'integer' } }, required: ['check', 'message'], description: 'A deterministic check rejected an answer.' },
+    { properties: { event: { const: 'summary' }, results: { type: 'array' }, counts: { type: 'object' } }, required: ['results', 'counts'], description: 'The end of the run.' },
+    { properties: { event: { const: 'error' }, code: { type: 'string' }, message: { type: 'string' }, exitCode: { type: 'integer' } }, required: ['message'], description: 'The run stopped with an error.' }
+  ]
+};
+
 // The shape of an answer, before the acceptance rules: a message the agent can act on, or null
 function validateHostAnswer(text) {
   const parsed = parseModelResponse(text);
@@ -112,4 +180,4 @@ function validateHostAnswer(text) {
   return null;
 }
 
-module.exports = { REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, REQUEST_SCHEMA, RESPONSE_SCHEMA, validateHostAnswer };
+module.exports = { REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, PLAN_SCHEMA_ID, EVENTS_SCHEMA_ID, EVENT_NAMES, REQUEST_SCHEMA, RESPONSE_SCHEMA, PLAN_SCHEMA, EVENTS_SCHEMA, validateHostAnswer };

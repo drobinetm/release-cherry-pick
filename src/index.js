@@ -7,6 +7,7 @@ const { runRelease } = require('./workflow/release');
 const { setupWizard } = require('./config/setup');
 const { loadConfig, getConfigPath } = require('./config/loader');
 const logger = require('./utils/logger');
+const events = require('./utils/events');
 const { maskSecret } = require('./utils/secrets');
 
 const program = createProgram();
@@ -32,6 +33,11 @@ program
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
+  .option('--answers <file>', 'Answer every prompt from a JSON file ({ "<prompt name>": value, "<prompt name>@<TASK-ID>": value }) so the run needs no TTY; a prompt without an answer stops the run with exit code 3 and says what to add')
+  .option('--yes', 'Take the default of every prompt without an answer (only with --dry-run or --accept-defaults)')
+  .option('--accept-defaults', 'Allow --yes outside --dry-run: you accept the defaults of every unanswered prompt')
+  .option('--plan', 'Do all the read-only analysis (existing releases, commits, ownership or closure, expected conflicts) and print a plan with the questions and an answers template, WITHOUT creating anything')
+  .option('--json', 'Print NDJSON events (plan, request, resolved, needs_decision, check_failed, summary, error) on stdout and everything for people on stderr')
   .option('--host-dir <dir>', 'Host mode: the directory where the requests for the invoking agent are written and its responses read (default: a new directory under the OS temp dir; never inside the repository)')
   .option('--host-wait <seconds>', 'Host mode: how long to wait for each answer before stopping with exit code 75 (default 900)')
   .option('--host-agent <name>', 'Host mode: the name of the invoking agent, shown in the MR and the summary')
@@ -52,9 +58,10 @@ program
     try {
       await runRelease(options);
     } catch (error) {
+      events.emit({ event: 'error', code: (error && error.code) || 'ERROR', message: error.message, exitCode: (error && error.exitCode) || 1 });
       logger.error(error.message);
-      // Host mode: the invoking agent did not answer in time (EX_TEMPFAIL): rerun with --resume
-      process.exit(error && error.exitCode === 75 ? 75 : 1);
+      // 75: the invoking agent did not answer in time (host mode); 3: a prompt had no answer (--answers / --json)
+      process.exit((error && error.exitCode) || 1);
     }
   });
 
