@@ -3,7 +3,7 @@
 const inquirer = require('inquirer');
 const logger = require('../utils/logger');
 const { ConfigError } = require('../utils/errors');
-const { resolveAiSettings, completeText } = require('../ai/client');
+const { resolveAiSettings, completeText, createToolSession } = require('../ai/client');
 const { resolveCapabilities, describeCapabilities } = require('../ai/capabilities');
 const { computeBudgets } = require('../ai/budget');
 
@@ -46,6 +46,8 @@ async function createAiConflictGate({ options, config, ask = askWithInquirer }) 
 
   return {
     capabilities,
+    // A native tool-calling session for one file (the model's own multi-turn conversation with the read-only tools)
+    createToolSession: (definitions) => createToolSession(settings, definitions, { maxTokens: capabilities ? computeBudgets(capabilities).maxTokens : CONFLICT_MAX_TOKENS, timeoutMs: CONFLICT_TIMEOUT_MS }),
     available: Boolean(settings) && flag !== false,
     budget: { calls: 0 },
     // The answer may be as long as the model allows (a hunk patch for a large file is short, a whole file is not)

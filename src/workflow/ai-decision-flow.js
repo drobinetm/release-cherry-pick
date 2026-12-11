@@ -82,6 +82,8 @@ function createDecisionHandlers({ options, dryRun = false }) {
       if (diff.length > 60) logger.info(`  ... ${diff.length - 60} more line(s)`);
       for (const item of review.report.assumptions || []) logger.warn(`  assumption: ${item.what} — ${item.why} (risk: ${item.risk})`);
       for (const item of review.report.verify || []) logger.warn(`  verify: ${item}`);
+      for (const item of review.report.evidence || []) logger.info(`  evidence: ${item.tool} ${item.args} — ${item.finding}`);
+      if ((review.report.toolCalls || []).length > 0) logger.info(`  ${review.report.toolCalls.length} read-only tool call(s) ran for this file`);
     }
     if (dryRun || (options.aiDecide === true && options.acceptAiDecisions === true)) {
       logger.info('Accepted without asking (--dry-run, or --ai-decide with --accept-ai-decisions).');

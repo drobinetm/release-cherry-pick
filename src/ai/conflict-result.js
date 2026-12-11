@@ -159,7 +159,9 @@ function evaluateModelResult(result, { filePath, ours, marked = null }, { decisi
     ignoredFromTheirs: typeof result.ignored_from_theirs === 'string' ? result.ignored_from_theirs : '',
     confidence: result.confidence,
     assumptions: Array.isArray(result.assumptions) ? result.assumptions.filter(item => item && typeof item === 'object').map(item => ({ what: String(item.what || ''), why: String(item.why || ''), risk: String(item.risk || '') })) : [],
-    verify: stringList(result.verify)
+    verify: stringList(result.verify),
+    // What the model says it checked with the tools: [{ tool, args (text), finding }]; the toolbox's own log is kept apart
+    evidence: Array.isArray(result.evidence) ? result.evidence.filter(item => item && typeof item === 'object').slice(0, 10).map(item => ({ tool: String(item.tool || '').slice(0, 40), args: (typeof item.args === 'string' ? item.args : JSON.stringify(item.args || {})).slice(0, 200), finding: String(item.finding || '').slice(0, 300) })) : []
   };
 
   if (result.action === 'drop') {

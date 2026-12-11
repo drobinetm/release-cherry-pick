@@ -39,6 +39,8 @@ function buildAiReportSection(aiResolved = [], heading = '###') {
       for (const hunk of report.hunks || []) {
         lines.push(`    - hunk ${hunk.index}: ${hunk.decision}${hunk.reason ? ` — ${hunk.reason}` : ''}`);
       }
+      for (const item of report.evidence || []) lines.push(`    - evidence: ${item.tool} ${item.args} — ${item.finding}`);
+      if ((file.report.toolCalls || []).length > 0) lines.push(`    - ${file.report.toolCalls.length} read-only tool call(s) ran for the AI (${[...new Set(file.report.toolCalls.map(call => call.tool))].join(', ')})`);
       if (report.keptFromOurs) lines.push(`    - kept from the release branch: ${report.keptFromOurs}`);
       if (report.carriedFromCommit) lines.push(`    - carried from the commit: ${report.carriedFromCommit}`);
       if (report.ignoredFromTheirs && report.ignoredFromTheirs.toLowerCase() !== 'none') lines.push(`    - ignored from the commit's version: ${report.ignoredFromTheirs}`);
@@ -61,6 +63,7 @@ function buildAiDecidedSection(aiResolved = [], heading = '###') {
     lines.push(`- \`${file.path}\` (confidence: ${report.confidence || 'n/a'})`);
     for (const item of report.assumptions || []) lines.push(`  - assumption: ${item.what} — ${item.why} (risk: ${item.risk})`);
     for (const item of report.verify || []) lines.push(`  - verify: ${item}`);
+    for (const item of report.evidence || []) lines.push(`  - evidence: ${item.tool} ${item.args} — ${item.finding}`);
   }
   return `${lines.join('\n')}\n`;
 }

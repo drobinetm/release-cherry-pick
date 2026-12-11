@@ -124,4 +124,4 @@ async function buildInvestigation({ git = defaultGit, sourceRef, stagingBranch, 
   return text.trim() === '' ? '(nothing to investigate)' : text.trim();
 }
 
-module.exports = { buildInvestigation, symbolHistory, definitionsAtTip, similarInOurs, tablesIn, partsOf };
+module.exports = { tableFacts, buildInvestigation, symbolHistory, definitionsAtTip, similarInOurs, tablesIn, partsOf };

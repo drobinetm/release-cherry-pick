@@ -7,6 +7,7 @@ const logger = require('../utils/logger');
 const { getDefaultConfig } = require('../config/defaults');
 const { renderConflictPrompt, renderDecisivePrompt } = require('../ai/conflict-prompt');
 const { computeBudgets, chooseAnswerMode } = require('../ai/budget');
+const { runToolLoop } = require('../ai/tool-loop');
 const {
   parseModelResponse,
   evaluateModelResult,
@@ -79,6 +80,20 @@ function runVerifyCommand(template, filePath, cwd) {
 }
 
 // One provider call; a provider error (network, rate limit) is retried once, an invalid answer never is
+// The same answer, after a bounded read-only investigation. A failure is an error like a provider failure (no silent retry:
+// the investigation already cost calls).
+async function callWithTools({ tools, prompt, complete, budgets, label }) {
+  try {
+    const session = tools.mode === 'native' ? tools.createSession() : null;
+    const outcome = await runToolLoop({ mode: tools.mode, prompt, toolbox: tools.toolbox, budgets, session, complete });
+    for (const call of outcome.calls) logger.info(`  ${label}: ${call.tool} ${tools.toolbox.describeArgs(call.args)} -> ${call.ok ? `${call.bytes} B` : call.finding}`);
+    return { text: outcome.text, calls: outcome.calls };
+  } catch (error) {
+    if (error && error.code === 'AI_TRUNCATED') return { error: `${error.message}: the file is too large for the AI to rewrite in one answer` };
+    return { error: error.message };
+  }
+}
+
 async function callProvider(complete, prompt) {
   try {
     return { text: await complete(prompt) };
@@ -102,7 +117,7 @@ const needsHuman = (reason, extra = {}) => ({ resolved: false, kind: 'needs_huma
 // deterministic orphan check, one provider call, strict acceptance, then write + stage + verify.
 // Returns { entry } when the file is done, or { stop } with the result of the whole step (needs_human /
 // needs_dependency). Shared by the commit-by-commit flow and the snapshot strategy.
-async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '', decisive = false, humanAnswer = null, feedback = '' }) {
+async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '', decisive = false, humanAnswer = null, feedback = '', tools = null }) {
   const label = filePath;
   const file = { path: filePath };
   const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
@@ -152,7 +167,17 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
     return { stop: needsHuman(`${label} is too large for the model to write back whole (about ${Math.round(fileBytes / 1024)} KB, output limit about ${Math.round(limits.budgets.maxWholeFileBytes / 1024)} KB) and has no conflict regions to patch`, { files: done }) };
   }
   logger.info(`Asking the AI to ${decisive ? 'decide' : 'resolve'} ${label}${what ? ` (${what})` : ''}${patchMode ? ' [hunk patch]' : ''}...`);
-  const answer = await callProvider(complete, decisive || humanAnswer || feedback || patchMode ? renderDecisivePrompt(input.values, { decisive, humanAnswer, feedback, patchMode }) : renderConflictPrompt(input.values));
+  const prompt = decisive || humanAnswer || feedback || patchMode ? renderDecisivePrompt(input.values, { decisive, humanAnswer, feedback, patchMode }) : renderConflictPrompt(input.values);
+  // Native tool calling or the JSON protocol: the model may investigate (read-only) before it answers
+  let toolCalls = [];
+  const useTools = tools && (tools.mode === 'native' || tools.mode === 'protocol') && tools.toolbox;
+  const answer = useTools
+    ? await callWithTools({ tools, prompt, complete, budgets: limits.budgets || computeBudgets(), label })
+    : await callProvider(complete, prompt);
+  if (answer.calls) {
+    toolCalls = answer.calls;
+    budget.toolCalls = (budget.toolCalls || 0) + toolCalls.length;
+  }
   if (answer.error) {
     return { stop: needsHuman(`the AI provider failed: ${answer.error}`, { files: done }) };
   }
@@ -190,7 +215,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
 
   if (verdict.action === 'drop') {
     await git.raw(['rm', '-f', '--', file.path]);
-    return { entry: { path: file.path, action: 'drop', report: verdict.report, decisive } };
+    return { entry: { path: file.path, action: 'drop', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive } };
   }
 
   fs.writeFileSync(target, verdict.content, 'utf8');
@@ -201,7 +226,12 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
       return { stop: needsHuman(`the verify command "${check.command}" failed for ${label}${check.output ? `: ${check.output}` : ''}`, { files: done }) };
     }
   }
-  return { entry: { path: file.path, action: 'write', report: verdict.report, decisive } };
+  return { entry: { path: file.path, action: 'write', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive } };
+}
+
+// What the toolbox actually ran for this file (not what the model says it ran): [{ tool, args, finding }]
+function summariseCalls(calls) {
+  return calls.map(call => ({ tool: call.tool, args: JSON.stringify(call.args).slice(0, 160), ok: call.ok, finding: call.finding || '' }));
 }
 
 // Resolves the conflicts of `commits[index]`, which git left in progress, one file at a time:

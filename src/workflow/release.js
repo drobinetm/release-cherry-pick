@@ -26,7 +26,8 @@ const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveMissingCommits } = require('./missing-commits-flow');
 const { checkTreeParity, confirmUnexplainedDifferences } = require('../git/parity');
 const { findUnknownColumns } = require('../git/schema-check');
-const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig } = require('./conflict-resolution');
+const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig, runVerifyCommand } = require('./conflict-resolution');
+const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
@@ -252,6 +253,7 @@ async function runRelease(options = {}) {
   // Release branches created in this run that ended up with nothing worth keeping (conflict,
   // skipped, error): they were never pushed and equal staging, so they're deleted at the end
   const emptyBranches = [];
+  let toolsDisclosed = false;
   // The branch being processed right now, while it's still local-only; if Ctrl+C interrupts it
   // midway, it's unfinished and unpushed, so it's discarded too
   let unfinishedBranch = null;
@@ -531,10 +533,26 @@ async function runRelease(options = {}) {
           const applyByFiles = async () => {
             const useAi = aiGate.available && await aiGate.authorized();
             if (useAi && aiGate.capabilities && aiGate.capabilities.warnings.length > 0) releaseStatus.addNote(taskId, `AI model notice: ${aiGate.capabilities.warnings.join('; ')}`);
+            // Native tool calling or the JSON protocol: the model investigates (read-only) before it answers
+            const mode = aiGate.capabilities && aiGate.capabilities.mode;
+            let tools = null;
+            if (useAi && (mode === 'native' || mode === 'protocol')) {
+              const budgets = limitsFromConfig(config, aiGate.capabilities).budgets;
+              const toolbox = createToolbox({
+                git, cwd: process.cwd(), stagingBranch, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`,
+                runVerify: runVerifyCommand, verifyCommands: config.release.verifyCommands || [], maxResultBytes: budgets.toolResultBytes
+              });
+              tools = { mode, toolbox, createSession: () => aiGate.createToolSession(toolbox.definitions) };
+              if (!toolsDisclosed) {
+                toolsDisclosed = true;
+                logger.warn(`The AI provider also receives what its investigation tools read (files, history and diffs of the task's branch; secret files are never read). Mode: ${mode}.`);
+              }
+            }
+            const toolCallsBefore = aiGate.budget.toolCalls || 0;
             const resolveFile = useAi
               ? ({ filePath, input, done, decisive, humanAnswer }) => resolveFileWithAi({
                 git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config, aiGate.capabilities),
-                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer
+                verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer, tools
               })
               : null;
             const applied = await applyOwnership({
@@ -547,6 +565,7 @@ async function runRelease(options = {}) {
               // needs_human is not the end: the person may delegate the decision (only with the AI authorized)
               ...(useAi ? createDecisionHandlers({ options, dryRun }) : {})
             });
+            if ((aiGate.budget.toolCalls || 0) > toolCallsBefore) releaseStatus.addNote(taskId, `AI investigation (${mode}): ${aiGate.budget.toolCalls - toolCallsBefore} read-only tool call(s) were run for the AI; they are listed per file in the AI report`);
             for (const item of applied.notApplicable || []) logger.warn(`hunk not applicable: ${item.commit.slice(0, 8)} ${item.file} — ${item.reason}`);
             if (applied.success) {
               logger.success(`${taskId}: ${applied.files.length} file(s) applied by ownership (${applied.owned} owned, ${applied.shared} shared)`);

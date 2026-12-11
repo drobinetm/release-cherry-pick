@@ -105,7 +105,13 @@ function installFakeAi(file) {
       if (next >= responses.length) {
         return json(500, { error: 'fake-ai: no more canned responses' });
       }
-      return json(200, { choices: [{ message: { content: responses[next++] }, finish_reason: 'stop' }] });
+      // A canned response is the text of the answer, or { tool_calls: [{ name, arguments }] } for native tool calling
+      const canned = responses[next++];
+      if (canned && typeof canned === 'object' && Array.isArray(canned.tool_calls)) {
+        const message = { content: null, tool_calls: canned.tool_calls.map((call, index) => ({ id: `call_${next}_${index}`, type: 'function', function: { name: call.name, arguments: typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments || {}) } })) };
+        return json(200, { choices: [{ message, finish_reason: 'tool_calls' }] });
+      }
+      return json(200, { choices: [{ message: { content: canned }, finish_reason: 'stop' }] });
     }
     return realFetch(url, init);
   };
