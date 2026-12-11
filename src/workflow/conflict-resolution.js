@@ -154,6 +154,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
         missingFiles: missing.map(symbol => symbol.expected),
         needsCommits: [],
         orphan,
+        file: file.path,
         files: done
       };
     }
@@ -183,6 +184,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
         missingFiles: missing.map(symbol => symbol.expected),
         needsCommits: verdict.needsCommits,
         orphan,
+        file: file.path,
         files: done
       };
     }

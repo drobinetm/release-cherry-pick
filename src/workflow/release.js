@@ -23,6 +23,7 @@ const { resolveDependencies, dependenciesExplainConflict } = require('./dependen
 const { createAiConflictGate } = require('./ai-conflict-gate');
 const { expandCommitsWithClosure } = require('./closure-flow');
 const { checkExistingRelease } = require('./existing-release-flow');
+const { resolveMissingCommits } = require('./missing-commits-flow');
 const { resolveCommitConflicts } = require('./conflict-resolution');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles } = require('../report/ai-report');
@@ -319,6 +320,11 @@ async function runRelease(options = {}) {
         }
         if (signal.interrupted) return outcome('INTERRUPTED');
 
+        // Missing prerequisites found while resolving conflicts are searched in the source history
+        // and added once (one question per task), restarting the series with the enlarged set
+        const missingState = {};
+        let missingRounds = 0;
+
         for (;;) {
           // Create release branch
           const releaseBranch = await createReleaseBranch(
@@ -417,6 +423,36 @@ async function runRelease(options = {}) {
               emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               return outcome('CONFLICT', releaseBranch.branch);
+            }
+
+            // The commit needs something the release branch lacks: look for the commits of the source
+            // branch that introduce it (views, classes, constants, the code its hunks edit) and, with a
+            // yes, restart the series with them. BLOCKED only when no commit introduces it.
+            if (aiOutcome && aiOutcome.kind === 'needs_dependency' && missingRounds < 3) {
+              const missing = await resolveMissingCommits({
+                branchInfo, commits, outcome: aiOutcome, stagingBranch, mode: dependencyMode, maxDepth: closureDepth,
+                releaseStatus, git, state: missingState
+              });
+              if (signal.interrupted) return outcome('INTERRUPTED');
+              if (missing.kind === 'accepted') {
+                missingRounds++;
+                commits = await addCommits(branchInfo, commits, missing.added, stagingBranch);
+                if (closure) {
+                  const order = new Map(commits.map((commit, position) => [commit.hash, position]));
+                  closure.entries = [...closure.entries, ...missing.additions.map(entry => ({ ...entry, selected: true }))].sort((a, b) => order.get(a.hash) - order.get(b.hash));
+                }
+                await discardReleaseBranch(createdBranch, base || stagingBranch);
+                createdBranch = null;
+                unfinishedBranch = null;
+                logger.info(`Restarting ${taskId} with ${commits.length} commit(s)`);
+                continue;
+              }
+              if (missing.kind === 'declined') {
+                releaseStatus.markBlocked(taskId, releaseBranch.branch, [], missing.reason);
+                emptyBranches.push(createdBranch);
+                unfinishedBranch = null;
+                return outcome('BLOCKED', releaseBranch.branch);
+              }
             }
 
             // Is the conflict explained by other unreleased work? (never acts without a yes). When
