@@ -81,6 +81,9 @@ node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e
 # report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
 node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
 
+# Continue even if release/*PB-123* or an MR for PB-123 already exists
+node src/index.js release --branches PB-123 --ignore-existing
+
 # Only the commits that carry the task ID, without growing them into the task's closure
 node src/index.js release --branches PB-123 --no-closure
 
@@ -95,6 +98,10 @@ In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted,
 A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+### Is somebody already releasing the task?
+
+Before creating anything for a task the tool looks on `origin` for release branches that carry its ID — `release/*<TASK-ID>*`, any suffix, case-insensitive, the ID not being part of a longer one (your configured release prefix is used) — and, when a GitLab token is available, for **open or merged MRs** whose source branch or title names it. If it finds any it stops and asks: *stop* (default; the task is reported as `SKIPPED — Already being released: …` and nothing is created), *use `origin/<branch>` as the base* (your release is stacked on it, like a dependency; not offered for a branch with the very name this run would create) or *continue anyway*. `--ignore-existing` continues without asking. If the MR list can't be read the branches are still checked.
 
 ### Commit closure: what the task's code depends on
 

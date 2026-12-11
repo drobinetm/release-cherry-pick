@@ -82,12 +82,18 @@ async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', bran
 
     // Checkout staging (or the dependency's release branch) and create the release branch
     if (baseBranch) {
-      await git.checkout(baseBranch);
+      // A dependency's release branch: the local one if it exists, else the one on origin
+      if (localBranches.all.includes(baseBranch)) {
+        await git.checkout(baseBranch);
+        await git.checkoutLocalBranch(releaseBranchName);
+      } else {
+        await git.checkoutBranch(releaseBranchName, `origin/${baseBranch}`);
+      }
     } else {
       await git.checkout(stagingBranch);
       await git.pull('origin', stagingBranch);
+      await git.checkoutLocalBranch(releaseBranchName);
     }
-    await git.checkoutLocalBranch(releaseBranchName);
 
     logger.success(`Release branch ${releaseBranchName} created from ${baseBranch || stagingBranch}`);
 
@@ -101,7 +107,10 @@ async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', bran
 // top of its dependencies): moves to `returnTo` first. Never touches remote branches.
 async function discardReleaseBranch(branchName, returnTo) {
   try {
-    await git.checkout(returnTo);
+    // A base that only exists on origin is left detached: checking it out by name would create a
+    // local tracking branch nobody asked for
+    const hasLocal = (await git.branchLocal()).all.includes(returnTo);
+    await git.checkout(hasLocal ? returnTo : `origin/${returnTo}`);
     await git.raw(['branch', '-D', branchName]);
     logger.info(`Discarded local release branch ${branchName}`);
     return true;

@@ -293,6 +293,34 @@ async function getProjectLabels(config) {
   }
 }
 
+// An MR is "for" a task when its source branch or title names the task ID (not as part of a longer ID)
+function matchesTask(mr, taskId) {
+  const id = String(taskId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mention = new RegExp(`(^|[^A-Za-z0-9])${id}(?![A-Za-z0-9])`, 'i');
+  return mention.test(mr.source_branch || '') || mention.test(mr.title || '');
+}
+
+// Open and merged MRs whose source branch or title mentions the task ID, so a release that is
+// already being prepared by someone else is noticed. [{ iid, title, state, url, sourceBranch, targetBranch }]
+async function findMergeRequestsForTask(config, taskId) {
+  try {
+    const projectId = await getProjectPathId(config);
+    const found = [];
+    for (const state of ['opened', 'merged']) {
+      const batch = await apiRequest(
+        config,
+        `/projects/${projectId}/merge_requests?state=${state}&search=${encodeURIComponent(taskId)}&per_page=100`
+      );
+      if (Array.isArray(batch)) {
+        found.push(...batch.filter(mr => matchesTask(mr, taskId)));
+      }
+    }
+    return found.map(mr => ({ iid: mr.iid, title: mr.title, state: mr.state, url: mr.web_url, sourceBranch: mr.source_branch, targetBranch: mr.target_branch }));
+  } catch (error) {
+    throw new GitLabError(`Failed to look for merge requests of ${taskId}: ${error.message}`);
+  }
+}
+
 async function createMergeRequest(
   config,
   { sourceBranch, targetBranch, title, description, reviewers = [], assignees = [], labels = [], squash = true, removeSourceBranch = true, members = null }
@@ -349,6 +377,8 @@ module.exports = {
   ensureAuthenticated,
   getProjectMembers,
   getProjectLabels,
+  findMergeRequestsForTask,
+  matchesTask,
   createMergeRequest,
   getApiBase,
   getToken,

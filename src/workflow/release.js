@@ -22,6 +22,7 @@ const { offerDocs } = require('../doc/docs-flow');
 const { resolveDependencies, dependenciesExplainConflict } = require('./dependencies-flow');
 const { createAiConflictGate } = require('./ai-conflict-gate');
 const { expandCommitsWithClosure } = require('./closure-flow');
+const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveCommitConflicts } = require('./conflict-resolution');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles } = require('../report/ai-report');
@@ -278,6 +279,21 @@ async function runRelease(options = {}) {
       // Release branches this one is stacked on, nearest last; `base` is the one to branch from
       const stacked = baseOwner ? [baseOwner] : [];
       let base = baseOwner ? baseOwner.branch : null;
+
+      // Is somebody already releasing this task? (release/*<ID>* on origin, open or merged MRs)
+      const existing = await checkExistingRelease({ branchInfo, config, git, mode: options.ignoreExisting ? 'ignore' : 'ask' });
+      if (existing.action === 'abort') {
+        logger.warn(`${taskId}: ${existing.reason}. Nothing was created.`);
+        releaseStatus.markSkipped(taskId, expectedBranch, existing.reason);
+        return outcome('SKIPPED');
+      }
+      if (existing.action === 'use-base') {
+        logger.info(`${taskId}: stacking on the existing release branch ${existing.base}`);
+        const entry = { taskId, branch: existing.base, mrLink: existing.mrLink };
+        stacked.push(entry);
+        base = existing.base;
+      }
+      if (signal.interrupted) return outcome('INTERRUPTED');
       const handled = new Set([taskId]);
       const seenUntagged = new Set();
 

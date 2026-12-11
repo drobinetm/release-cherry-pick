@@ -27,6 +27,7 @@ program
   .option('--with-dependencies', 'When a task conflicts because it builds on other unreleased work, release those dependencies first without asking (untagged commits are never included automatically)')
   .option('--no-dependencies', 'When a task conflicts because it builds on other unreleased work, do not release the dependencies: report the task as BLOCKED')
   .option('--max-dependency-depth <n>', 'How many levels of dependencies to follow (default: release.dependencyMaxDepth, 3)')
+  .option('--ignore-existing', 'Continue even when a release branch (release/*<TASK-ID>*) or an open/merged MR for the task already exists, instead of asking')
   .option('--no-closure', 'Release only the commits that carry the task ID (and the ones given by hash), without adding the commits the task\'s code depends on')
   .option('--ai-resolve', 'When a cherry-pick conflicts, let the configured AI provider try to resolve it (sends the SOURCE CODE of the conflicted files to the provider) without asking; needs ai.enabled with a provider, model and key')
   .option('--no-ai-resolve', 'Never ask nor let the AI resolve cherry-pick conflicts: conflicts are aborted and reported, as before')
