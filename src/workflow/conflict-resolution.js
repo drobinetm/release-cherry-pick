@@ -6,9 +6,11 @@ const { execFile } = require('child_process');
 const logger = require('../utils/logger');
 const { getDefaultConfig } = require('../config/defaults');
 const { renderConflictPrompt, renderDecisivePrompt } = require('../ai/conflict-prompt');
+const { computeBudgets, chooseAnswerMode } = require('../ai/budget');
 const {
   parseModelResponse,
   evaluateModelResult,
+  hasConflictMarkers,
   isLockOrGeneratedFile,
   isSecretFile
 } = require('../ai/conflict-result');
@@ -21,13 +23,17 @@ const DEFAULT_LIMITS = (() => {
 })();
 const VERIFY_TIMEOUT_MS = 60000;
 
-function limitsFromConfig(config) {
+// `capabilities` (see ai/capabilities.js) derive the per-call budgets; an explicit ai.maxConflictFileBytes (> 0) is a hard cap on top
+function limitsFromConfig(config, capabilities = null) {
   const ai = (config && config.ai) || {};
+  const budgets = computeBudgets(capabilities || undefined);
+  const explicit = Number.isInteger(ai.maxConflictFileBytes) && ai.maxConflictFileBytes > 0 ? ai.maxConflictFileBytes : 0;
   return {
     maxFiles: Number.isInteger(ai.maxConflictFiles) ? ai.maxConflictFiles : DEFAULT_LIMITS.maxFiles,
-    maxFileBytes: Number.isInteger(ai.maxConflictFileBytes) ? ai.maxConflictFileBytes : DEFAULT_LIMITS.maxFileBytes,
+    maxFileBytes: explicit ? Math.min(explicit, budgets.maxFileBytes) : budgets.maxFileBytes,
     maxCalls: Number.isInteger(ai.maxConflictCalls) ? ai.maxConflictCalls : DEFAULT_LIMITS.maxCalls,
-    maxDecisiveCalls: Number.isInteger(ai.maxDecisiveCalls) ? ai.maxDecisiveCalls : DEFAULT_LIMITS.maxDecisiveCalls
+    maxDecisiveCalls: Number.isInteger(ai.maxDecisiveCalls) ? ai.maxDecisiveCalls : DEFAULT_LIMITS.maxDecisiveCalls,
+    budgets
   };
 }
 
@@ -139,8 +145,14 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
     budget.decisive++;
   }
   budget.calls++;
-  logger.info(`Asking the AI to ${decisive ? 'decide' : 'resolve'} ${label}${what ? ` (${what})` : ''}...`);
-  const answer = await callProvider(complete, decisive || humanAnswer || feedback ? renderDecisivePrompt(input.values, { decisive, humanAnswer, feedback }) : renderConflictPrompt(input.values));
+  // A file the model cannot write back whole is answered with a hunk patch, which the tool applies
+  const fileBytes = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
+  const patchMode = limits.budgets ? chooseAnswerMode(limits.budgets, Math.max(Buffer.byteLength(input.theirs || '', 'utf8'), Buffer.byteLength(input.ours || '', 'utf8')), hasConflictMarkers(input.conflicted || '')) === 'patch' : false;
+  if (!patchMode && limits.budgets && fileBytes * 1.15 > limits.budgets.maxWholeFileBytes) {
+    return { stop: needsHuman(`${label} is too large for the model to write back whole (about ${Math.round(fileBytes / 1024)} KB, output limit about ${Math.round(limits.budgets.maxWholeFileBytes / 1024)} KB) and has no conflict regions to patch`, { files: done }) };
+  }
+  logger.info(`Asking the AI to ${decisive ? 'decide' : 'resolve'} ${label}${what ? ` (${what})` : ''}${patchMode ? ' [hunk patch]' : ''}...`);
+  const answer = await callProvider(complete, decisive || humanAnswer || feedback || patchMode ? renderDecisivePrompt(input.values, { decisive, humanAnswer, feedback, patchMode }) : renderConflictPrompt(input.values));
   if (answer.error) {
     return { stop: needsHuman(`the AI provider failed: ${answer.error}`, { files: done }) };
   }
@@ -149,7 +161,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   if (parsed.error) {
     return { stop: needsHuman(`invalid AI answer for ${label}: ${parsed.error}`, { files: done }) };
   }
-  const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours }, { decisive });
+  const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours, marked: input.conflicted }, { decisive });
 
   if (verdict.outcome === 'needs_dependency') {
     return {
@@ -201,8 +213,8 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
 // Returns { resolved: true, files: [{ path, action, report? }] }, or
 //   { resolved: false, kind: 'needs_human', reason, questions, files }
 //   { resolved: false, kind: 'needs_dependency', reason, missingSymbols, orphan, files }
-async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget, closure = null }) {
-  const limits = limitsFromConfig(config);
+async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget, closure = null, capabilities = null }) {
+  const limits = limitsFromConfig(config, capabilities);
   const verifyCommands = (config && config.release && config.release.verifyCommands) || [];
   const done = [];
 

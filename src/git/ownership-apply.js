@@ -223,7 +223,9 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     // branch's tip version and the raw diffs of the providing commits, to port their intent onto OURS
     if (kind === 'shared' && unapplied.length > 0) {
       const tip = await readBlob(git, sourceRef, file);
-      conflicts.push({ file, kind, release, baseContent, synthetic: tip, tip, marked: null, unapplied, hunks: target.hunks, rawDelta: true });
+      // conflict regions (release vs the branch tip, around the branch point) only so that a hunk patch can be numbered
+      const regions = tip === null || release === null ? null : merge3(cwd, release, baseContent === null ? '' : baseContent, tip);
+      conflicts.push({ file, kind, release, baseContent, synthetic: tip, tip, marked: regions && regions.conflict ? regions.content : null, unapplied, hunks: target.hunks, rawDelta: true });
       continue;
     }
 

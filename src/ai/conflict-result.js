@@ -74,6 +74,53 @@ function parseModelResponse(text) {
 
 const stringList = (value) => (Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.trim() !== '') : []);
 
+// Conflict regions of a file with markers, in order: [{ start, end, ours, theirs }] (line indexes into text.split('\n'))
+function conflictRegions(text) {
+  const lines = String(text).split('\n');
+  const regions = [];
+  let open = null;
+  let middle = -1;
+  lines.forEach((line, index) => {
+    if (/^<{7}(\s|$)/.test(line)) { open = index; middle = -1; }
+    else if (open !== null && /^={7}\s*$/.test(line)) middle = index;
+    else if (open !== null && middle >= 0 && /^>{7}(\s|$)/.test(line)) {
+      regions.push({ start: open, middle, end: index });
+      open = null;
+      middle = -1;
+    }
+  });
+  return { lines, regions };
+}
+
+// The file a PATCH answer describes: every conflict region of `marked` replaced by the model's replacement. Returns
+// { content } or { error }. All regions must be covered exactly once; the clean parts of the file are untouched.
+function applyPatches(marked, patches) {
+  if (typeof marked !== 'string') return { error: 'there is no conflicted version to patch' };
+  const { lines, regions } = conflictRegions(marked);
+  if (regions.length === 0) return { error: 'the conflicted version has no conflict regions to patch' };
+  if (!Array.isArray(patches) || patches.length === 0) return { error: 'the patch answer lists no patches' };
+  const byIndex = new Map();
+  for (const patch of patches) {
+    if (!patch || !Number.isInteger(patch.hunkIndex) || typeof patch.replacement !== 'string') return { error: 'a patch needs an integer hunkIndex and a string replacement' };
+    if (patch.hunkIndex < 1 || patch.hunkIndex > regions.length) return { error: `hunkIndex ${patch.hunkIndex} does not exist (there are ${regions.length})` };
+    if (byIndex.has(patch.hunkIndex)) return { error: `hunkIndex ${patch.hunkIndex} is patched twice` };
+    byIndex.set(patch.hunkIndex, patch.replacement);
+  }
+  const missing = regions.map((_, index) => index + 1).filter(index => !byIndex.has(index));
+  if (missing.length > 0) return { error: `no patch for hunk(s) ${missing.join(', ')}` };
+
+  const out = [];
+  let cursor = 0;
+  regions.forEach((region, index) => {
+    out.push(...lines.slice(cursor, region.start));
+    const replacement = byIndex.get(index + 1);
+    if (replacement !== '') out.push(...replacement.replace(/\r?\n$/, '').split('\n'));
+    cursor = region.end + 1;
+  });
+  out.push(...lines.slice(cursor));
+  return { content: out.join('\n') };
+}
+
 function endsWithNewline(text) {
   return text.endsWith('\n');
 }
@@ -84,7 +131,7 @@ function endsWithNewline(text) {
 //   { outcome: 'needs_human', reason, questions }
 //   { outcome: 'needs_dependency', reason, missingSymbols }
 // Everything that isn't clearly acceptable becomes needs_human: a wrong silent merge is worse than asking.
-function evaluateModelResult(result, { filePath, ours }, { decisive = false } = {}) {
+function evaluateModelResult(result, { filePath, ours, marked = null }, { decisive = false } = {}) {
   const human = (reason, questions = []) => ({ outcome: 'needs_human', reason, questions });
 
   if (result.status === 'needs_dependency') {
@@ -122,6 +169,14 @@ function evaluateModelResult(result, { filePath, ours }, { decisive = false } = 
     return { outcome: 'accepted', action: 'drop', report };
   }
 
+  if (result.action === 'patch') {
+    // A hunk patch: the tool builds the file, so the model never has to write it whole
+    const applied = applyPatches(marked, result.patches);
+    if (applied.error) return human(`the patch answer is not usable: ${applied.error}`);
+    result = { ...result, action: 'write', content: applied.content };
+    report.action = 'patch';
+    report.hunks = result.patches.map(patch => ({ index: patch.hunkIndex, decision: patch.decision, reason: patch.reason }));
+  }
   if (result.action !== 'write') {
     return human(`unknown action ${JSON.stringify(result.action)}`);
   }
@@ -153,6 +208,8 @@ module.exports = {
   parseModelResponse,
   evaluateModelResult,
   hasConflictMarkers,
+  conflictRegions,
+  applyPatches,
   isLockOrGeneratedFile,
   isSecretFile,
   isDocumentationFile

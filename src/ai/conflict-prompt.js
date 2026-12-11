@@ -185,13 +185,21 @@ The human delegated this decision to you. You must return status "resolved" (con
 7. Smallest change: no refactor, no reformat, no new features; keep the file's style.
 8. Record every judgement call in "assumptions": [ { "what": "...", "why": "...", "risk": "..." } ] and what a reviewer must verify in "verify": [ "..." ]. These two fields are added to the JSON object in this mode.`;
 
+// Appended when the file is too large for the model to write back whole (or its output limit is small): the model answers
+// with a PATCH per conflict region and the tool builds the file.
+const PATCH_OUTPUT = `## OUTPUT MODE: PATCH
+This file is too large for you to write back whole, so do NOT return the complete file. Return "action": "patch" and, instead of "content", a "patches" array with exactly one entry for EACH conflict region of CONFLICTED (the regions between <<<<<<< and >>>>>>> markers, numbered 1, 2, 3... in order of appearance):
+"patches": [ { "hunkIndex": <n>, "decision": "ours" | "theirs" | "both" | "merged" | "dropped", "replacement": "<the exact lines that replace region n, without markers; an empty string removes the region>", "reason": "<one sentence>" } ]
+The parts of CONFLICTED outside the regions are kept as they are. Every rule above applies to the replacement lines.`;
+
 // `humanAnswer`: what the person answered to the model's questions; `feedback`: why the previous answer was rejected
-function renderDecisivePrompt(values, { decisive = true, humanAnswer = null, feedback = '' } = {}) {
+function renderDecisivePrompt(values, { decisive = true, humanAnswer = null, feedback = '', patchMode = false } = {}) {
   let text = renderConflictPrompt(values);
+  if (patchMode) text += `\n\n${PATCH_OUTPUT}`;
   if (humanAnswer) text += `\n\n## HUMAN_ANSWER\nThe human answered your questions. Treat this as authoritative and apply it:\n${humanAnswer}`;
   if (decisive) text += `\n\n${DELEGATED_DECISION}`;
   if (feedback) text += `\n\n## PREVIOUS ANSWER REJECTED\n${feedback}`;
   return text;
 }
 
-module.exports = { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, DELEGATED_DECISION, renderConflictPrompt, renderDecisivePrompt };
+module.exports = { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, DELEGATED_DECISION, PATCH_OUTPUT, renderConflictPrompt, renderDecisivePrompt };

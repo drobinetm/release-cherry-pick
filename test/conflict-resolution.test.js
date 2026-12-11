@@ -7,7 +7,7 @@ const path = require('node:path');
 const { simpleGit } = require('simple-git');
 const { createFixture } = require('./helpers/git-fixture');
 const answers = require('./helpers/model-answers');
-const { resolveCommitConflicts, splitCommand } = require('../src/workflow/conflict-resolution');
+const { resolveCommitConflicts, splitCommand, limitsFromConfig } = require('../src/workflow/conflict-resolution');
 const { parseModelResponse, evaluateModelResult, isLockOrGeneratedFile, isSecretFile, isDocumentationFile } = require('../src/ai/conflict-result');
 const { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS, PLACEHOLDERS, renderConflictPrompt } = require('../src/ai/conflict-prompt');
 const http = require('node:http');
@@ -469,9 +469,14 @@ test('providers that report running out of tokens raise AiTruncatedError', async
   }
 });
 
-test('the default file-size limit fits what the model can write back', () => {
+test('the default file-size limit is derived from the model (0), an explicit value is a hard cap', () => {
   const { getDefaultConfig } = require('../src/config/defaults');
-  assert.equal(getDefaultConfig().ai.maxConflictFileBytes, 51200);
+  assert.equal(getDefaultConfig().ai.maxConflictFileBytes, 0);
+  const big = { toolCalling: true, contextWindow: 200000, maxOutput: 32000, mode: 'native' };
+  const derived = limitsFromConfig({ ai: { maxConflictFileBytes: 0 } }, big).maxFileBytes;
+  assert.ok(derived > 51200, `a 200k-context model takes files beyond 50 KB (${derived})`);
+  assert.equal(limitsFromConfig({ ai: { maxConflictFileBytes: 1000 } }, big).maxFileBytes, 1000);
+  assert.equal(limitsFromConfig({ ai: { maxConflictFileBytes: 9e9 } }, big).maxFileBytes, derived, 'a cap above the model\'s room does not widen it');
 });
 
 test('a class that only exists in an untagged commit: pre-check lists it and needs_dependency carries needs_commits', async () => {

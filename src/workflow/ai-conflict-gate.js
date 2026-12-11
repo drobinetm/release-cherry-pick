@@ -5,6 +5,7 @@ const logger = require('../utils/logger');
 const { ConfigError } = require('../utils/errors');
 const { resolveAiSettings, completeText } = require('../ai/client');
 const { resolveCapabilities, describeCapabilities } = require('../ai/capabilities');
+const { computeBudgets } = require('../ai/budget');
 
 // A resolved file can be as large as the file itself, so the answer needs far more room than the
 // MR text does
@@ -47,7 +48,8 @@ async function createAiConflictGate({ options, config, ask = askWithInquirer }) 
     capabilities,
     available: Boolean(settings) && flag !== false,
     budget: { calls: 0 },
-    complete: (prompt) => completeText(settings, prompt, { maxTokens: CONFLICT_MAX_TOKENS, timeoutMs: CONFLICT_TIMEOUT_MS }),
+    // The answer may be as long as the model allows (a hunk patch for a large file is short, a whole file is not)
+    complete: (prompt) => completeText(settings, prompt, { maxTokens: capabilities ? computeBudgets(capabilities).maxTokens : CONFLICT_MAX_TOKENS, timeoutMs: CONFLICT_TIMEOUT_MS }),
     async authorized() {
       if (decision === null) {
         logger.warn(`The AI provider (${settings.providerId}) would receive the SOURCE CODE of the conflicted files (the release branch's version, the commit's version and the commit's changes), not just task and commit messages. Lock files and secrets are never sent.`);

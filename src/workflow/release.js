@@ -405,7 +405,7 @@ async function runRelease(options = {}) {
           unfinishedBranch = createdBranch;
 
           const useAi = aiGate.available && await aiGate.authorized();
-          const limits = limitsFromConfig(config);
+          const limits = limitsFromConfig(config, aiGate.capabilities);
           const resolveFile = useAi
             ? ({ filePath, input, done }) => resolveFileWithAi({
               git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits,
@@ -524,7 +524,7 @@ async function runRelease(options = {}) {
             if (explained || !(await aiGate.authorized())) return null;
             return resolveCommitConflicts({
               git, cwd: process.cwd(), config, taskId, baseBranch: base || stagingBranch,
-              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure
+              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure, capabilities: aiGate.capabilities
             });
           };
           // The AI step shared by every strategy: only when authorized (--ai-resolve / the one-time gate)
@@ -533,7 +533,7 @@ async function runRelease(options = {}) {
             if (useAi && aiGate.capabilities && aiGate.capabilities.warnings.length > 0) releaseStatus.addNote(taskId, `AI model notice: ${aiGate.capabilities.warnings.join('; ')}`);
             const resolveFile = useAi
               ? ({ filePath, input, done, decisive, humanAnswer }) => resolveFileWithAi({
-                git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config),
+                git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits: limitsFromConfig(config, aiGate.capabilities),
                 verifyCommands: config.release.verifyCommands || [], done, what: 'ownership', decisive, humanAnswer
               })
               : null;

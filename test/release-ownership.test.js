@@ -174,3 +174,36 @@ test('G: --no-keep-on-conflict deletes the local branch as before', () => {
     fx.cleanup();
   }
 });
+
+// (H) hunk patch: a model with a small output limit answers per conflict region and the tool builds the file
+test('H: with a small output limit the model is asked for a hunk patch and the tool applies it', () => {
+  const fx = sharedFixture();
+  try {
+    const patch = answers.raw({ status: 'resolved', file: 'settings.conf', action: 'patch', content: undefined, confidence: 'high', patches: [{ hunkIndex: 1, decision: 'merged', replacement: 'section2=staging+task', reason: 'both sides changed section 2' }] });
+    const { code, out, aiRequests } = runRelease(fx, ['-b', 'PB-1', '--ai-resolve'], accept, { files: true, ai: { responses: [patch], config: { capabilities: { maxOutput: 2000, contextWindow: 32000 } } } });
+    assert.equal(code, 0, out);
+    assert.match(out, /Asking the AI to resolve settings\.conf \(ownership\) \[hunk patch\]/);
+    const prompt = aiRequests[0].messages[0].content;
+    assert.match(prompt, /## OUTPUT MODE: PATCH/);
+    assert.match(prompt, /<<<<<<< /, 'the conflict regions are in the prompt');
+    const result = fx.git('show', 'release/PB-1-x:settings.conf');
+    assert.match(result, /section2=staging\+task/);
+    assert.match(result, /section4=task/, 'the clean parts of the merge are kept');
+    assert.doesNotMatch(result, /<<<<<<<|>>>>>>>/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('H: a model that can write the file whole is not asked for a patch', () => {
+  const fx = sharedFixture();
+  try {
+    const merged = settings(['a', 'staging+task', 'a', 'task', 'a']);
+    const { code, out, aiRequests } = runRelease(fx, ['-b', 'PB-1', '--ai-resolve'], accept, { files: true, ai: { responses: [answers.resolved('settings.conf', merged)], config: { capabilities: { maxOutput: 64000, contextWindow: 200000 } } } });
+    assert.equal(code, 0, out);
+    assert.doesNotMatch(aiRequests[0].messages[0].content, /OUTPUT MODE: PATCH/);
+    assert.equal(fx.git('show', 'release/PB-1-x:settings.conf') + '\n', merged);
+  } finally {
+    fx.cleanup();
+  }
+});
