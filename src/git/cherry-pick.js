@@ -3,6 +3,7 @@
 const { createGit } = require('./instance');
 const logger = require('../utils/logger');
 const { GitError } = require('../utils/errors');
+const { listUnmergedFiles } = require('./conflict-context');
 
 const git = createGit();
 
@@ -78,6 +79,9 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
             commit: commit.hash,
             message: commit.message,
             files: conflictedFiles,
+            // two-letter status of each unmerged path (UU, DU, UD, AU...): tells a text conflict
+            // from a renamed/deleted file
+            unmerged: await listUnmergedFiles(git).catch(() => []),
             resolution: resolution || null
           });
 

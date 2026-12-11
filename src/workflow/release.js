@@ -26,7 +26,8 @@ const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveMissingCommits } = require('./missing-commits-flow');
 const { checkTreeParity } = require('../git/parity');
 const { findUnknownColumns } = require('../git/schema-check');
-const { resolveCommitConflicts } = require('./conflict-resolution');
+const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig } = require('./conflict-resolution');
+const { applySnapshot } = require('../git/snapshot');
 const { createGit } = require('../git/instance');
 const { touchedByAi, listKeptOursFiles, listAiFiles } = require('../report/ai-report');
 const { findSupersetBranch } = require('../git/task-branches');
@@ -253,6 +254,9 @@ async function runRelease(options = {}) {
   // git/closure.js). --no-closure (or --no-dependencies) keeps the tagged commits only; with
   // --with-dependencies the defaults are taken without asking.
   const closureMode = options.closure === false || dependencyMode === 'no' ? 'off' : dependencyMode;
+  // When a series fails (renamed trees, missing intermediate states): apply the final state of the
+  // task's files instead? --snapshot yes, --no-snapshot no, else asked once per task
+  const snapshotMode = options.snapshot === true ? 'yes' : (options.snapshot === false ? 'no' : 'ask');
   const closureDepth = Number.isInteger(config.release.closureMaxDepth) ? config.release.closureMaxDepth : 2;
   const git = createGit();
   const isKnownTask = async (taskId) => (await resolveBranchNameForTaskId(taskId, branchNames, config.git.branchPrefix)).length > 0;
@@ -340,6 +344,64 @@ async function runRelease(options = {}) {
           logger.info(`Restarting ${taskId} with ${commits.length} commit(s)`);
         };
 
+        // The commit-by-commit series failed: offer the final state of the task's files instead (see
+        // git/snapshot.js). Returns a cherry-pick-like result when it worked, else null (the attempt
+        // is left on the release branch for the caller to report and discard).
+        let snapshotTried = false;
+        // In 'ask' mode it is only offered when a plain text conflict doesn't explain the failure:
+        // a renamed/deleted file, or prerequisites that don't exist on the base. --snapshot always tries.
+        const maybeSnapshot = async (why, plausible) => {
+          if (options.listBranches || snapshotMode === 'no' || snapshotTried || !commits || commits.length === 0) return null;
+          if (snapshotMode === 'ask' && !plausible) return null;
+          snapshotTried = true;
+          logger.warn(`${taskId}: applying its ${commits.length} commit(s) one by one failed (${why}).`);
+          let accepted = snapshotMode === 'yes';
+          if (!accepted) {
+            ({ accepted } = await inquirer.prompt([{
+              type: 'confirm', name: 'useSnapshot', default: false,
+              message: `Apply the final state of the files of ${taskId} instead of its commit series (snapshot strategy)?`
+            }]));
+          }
+          if (!accepted) return null;
+
+          await discardReleaseBranch(createdBranch, base || stagingBranch);
+          const fresh = await createReleaseBranch(branchInfo.branchName, stagingBranch, config.git.branchPrefix, { baseBranch: base });
+          if (!fresh.success) {
+            throw new GitError(`Could not recreate ${fresh.branch} for the snapshot: ${fresh.reason}`);
+          }
+          createdBranch = fresh.branch;
+          unfinishedBranch = createdBranch;
+
+          const useAi = aiGate.available && await aiGate.authorized();
+          const limits = limitsFromConfig(config);
+          const resolveFile = useAi
+            ? ({ filePath, input, done }) => resolveFileWithAi({
+              git, cwd: process.cwd(), filePath, input, complete: aiGate.complete, budget: aiGate.budget, limits,
+              verifyCommands: config.release.verifyCommands || [], done, what: 'snapshot'
+            })
+            : null;
+          const applied = await applySnapshot({
+            git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
+            baseBranch: base || stagingBranch, selected: commits, closure, resolveFile
+          });
+          if (!applied.success) {
+            logger.warn(`Snapshot failed: ${applied.reason}`);
+            releaseStatus.addNote(taskId, `The snapshot strategy was tried and failed: ${applied.reason}`);
+            await git.raw(['reset', '--hard', 'HEAD']);
+            return null;
+          }
+          logger.success(`${taskId}: snapshot applied (${applied.files.length} file(s))`);
+          return {
+            success: true,
+            commitsCherryPicked: 1,
+            commitsAlreadyApplied: 0,
+            conflicts: [],
+            commits,
+            aiResolved: applied.aiEntries.length > 0 ? [{ commit: 'snapshot', message: `final state of ${taskId}'s files`, files: applied.aiEntries }] : [],
+            snapshot: { files: applied.files.length, wiring: applied.wiring }
+          };
+        };
+
         for (;;) {
           // Create release branch
           const releaseBranch = await createReleaseBranch(
@@ -418,11 +480,24 @@ async function runRelease(options = {}) {
               commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure
             });
           };
-          const cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
+          let cherryPickResult = await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
           if (signal.interrupted) return outcome('INTERRUPTED');
 
-          if (!cherryPickResult.success) {
+          failure: if (!cherryPickResult.success) {
             const conflictFiles = cherryPickResult.conflicts.flatMap(c => c.files);
+            // Renamed / deleted / added-on-one-side files (not a plain text conflict)
+            let structural = cherryPickResult.conflicts.some(conflict => (conflict.unmerged || []).some(item => ['DU', 'UD', 'DD', 'AU', 'UA'].includes(item.code)));
+            // ...or an intermediate state that doesn't exist on the base: a later commit of the series
+            // touches the same files again, so the final state may apply where the first step doesn't
+            if (!structural && snapshotMode === 'ask') {
+              for (const conflict of cherryPickResult.conflicts) {
+                const position = commits.findIndex(commit => commit.hash === conflict.commit);
+                for (const later of commits.slice(position + 1)) {
+                  const touched = (await git.raw(['diff-tree', '--no-commit-id', '--name-only', '-r', later.hash])).split('\n');
+                  if (touched.some(name => conflict.files.includes(name))) structural = true;
+                }
+              }
+            }
             // What the AI concluded about the commit that stopped the series, if it looked at it
             const aiOutcome = cherryPickResult.conflicts.map(c => c.resolution).filter(Boolean).pop() || null;
 
@@ -431,6 +506,11 @@ async function runRelease(options = {}) {
               logger.warn(`${taskId}: the AI could not resolve the conflict safely — ${aiOutcome.reason}`);
               for (const question of aiOutcome.questions || []) {
                 logger.warn(`  ? ${question}`);
+              }
+              const snapped = await maybeSnapshot(aiOutcome.reason, structural);
+              if (snapped) {
+                cherryPickResult = snapped;
+                break failure;
               }
               releaseStatus.markConflict(taskId, releaseBranch.branch, conflictFiles, {
                 needsHuman: true, questions: aiOutcome.questions || [], reason: aiOutcome.reason
@@ -471,6 +551,11 @@ async function runRelease(options = {}) {
             if (signal.interrupted) return outcome('INTERRUPTED');
 
             if (resolution.kind === 'none') {
+              const snapped = await maybeSnapshot(aiOutcome && aiOutcome.reason ? aiOutcome.reason : `conflict in ${conflictFiles.slice(0, 3).join(', ')}`, structural || Boolean(aiOutcome && aiOutcome.kind === 'needs_dependency'));
+              if (snapped) {
+                cherryPickResult = snapped;
+                break failure;
+              }
               emptyBranches.push(createdBranch);
               unfinishedBranch = null;
               if (aiOutcome && aiOutcome.kind === 'needs_dependency') {
@@ -601,6 +686,10 @@ async function runRelease(options = {}) {
             logger.warn(`Could not compare the queries with the base schema: ${error.message}`);
           }
 
+          if (cherryPickResult.snapshot) {
+            releaseStatus.addNote(taskId, `Snapshot strategy used: the final state of ${cherryPickResult.snapshot.files} file(s) was applied instead of the commit series${cherryPickResult.snapshot.wiring.length ? ` (merged by the AI: ${cherryPickResult.snapshot.wiring.join(', ')})` : ''}`);
+          }
+
           // Create MR if configured: stacked releases target their dependency's release branch
           // (GitLab retargets it to staging when that MR is merged and its branch removed)
           let mrLink = null;
@@ -626,7 +715,8 @@ async function runRelease(options = {}) {
                 reviewers,
                 members: projectMembers,
                 dependencies: stacked,
-                aiResolved: cherryPickResult.aiResolved
+                aiResolved: cherryPickResult.aiResolved,
+                snapshot: cherryPickResult.snapshot || null
               });
               mrLink = mr.url;
             } catch (error) {

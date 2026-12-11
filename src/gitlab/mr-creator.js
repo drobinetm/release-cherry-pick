@@ -27,7 +27,13 @@ function buildDependenciesSection(dependencies = []) {
   return `\n\n### Depends on\n\nThis MR is stacked on the following release(s); merge them first:\n\n${lines.join('\n')}\n`;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [] }) {
+// Says that the final state of the files was applied instead of the commit series
+function buildSnapshotSection(snapshot) {
+  if (!snapshot) return '';
+  return `\n\n### Snapshot strategy\n\nThe commits of this task could not be applied one by one, so the final state of ${snapshot.files} file(s) was applied as a 3-way merge against the base, keeping only the task's own hunks${snapshot.wiring.length ? ` (shared files merged by the AI: ${snapshot.wiring.map(file => `\`${file}\``).join(', ')})` : ''}. Review the diff against the source branch.\n`;
+}
+
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null }) {
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits);
 
@@ -37,6 +43,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
     mrDescription = aiResult.description;
   }
   mrDescription += buildDependenciesSection(dependencies);
+  mrDescription += buildSnapshotSection(snapshot);
 
   // Conflicts settled by the AI: a person must review them before this can merge, so the MR is a
   // Draft, labelled, and says what the model decided file by file
@@ -70,6 +77,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
 module.exports = {
   createMR,
   buildDependenciesSection,
+  buildSnapshotSection,
   buildFallbackTitle,
   buildFallbackDescription
 };

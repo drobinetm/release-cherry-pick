@@ -91,6 +91,97 @@ async function callProvider(complete, prompt) {
 
 const needsHuman = (reason, extra = {}) => ({ resolved: false, kind: 'needs_human', reason, questions: [], ...extra });
 
+// One conflicted file, already described by `input` (see buildConflictInput): guardrails, the
+// deterministic orphan check, one provider call, strict acceptance, then write + stage + verify.
+// Returns { entry } when the file is done, or { stop } with the result of the whole step (needs_human /
+// needs_dependency). Shared by the commit-by-commit flow and the snapshot strategy.
+async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, limits, verifyCommands = [], done = [], what = '' }) {
+  const label = filePath;
+  const file = { path: filePath };
+  const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
+  if ([input.ours, input.theirs, input.conflicted].some(isBinary)) {
+    return { stop: needsHuman(`${label} is a binary file`, { files: done }) };
+  }
+  if (biggest > limits.maxFileBytes) {
+    return { stop: needsHuman(`${label} is larger than ${Math.round(limits.maxFileBytes / 1024)} KB`, { files: done }) };
+  }
+
+  // Every hunk edits a place that isn't on the release branch: the commit builds on unreleased
+  // work, which is a dependency, not something to guess around (no AI call needed)
+  const { orphan, missing } = input.checks;
+  if (orphan.total > 0 && orphan.orphans.length === orphan.total) {
+    return {
+      stop: {
+        resolved: false,
+        kind: 'needs_dependency',
+        reason: `all ${orphan.total} hunk(s) of ${label} edit code that is not on the release branch`,
+        missingSymbols: missing.map(symbol => symbol.name),
+        missingFiles: missing.map(symbol => symbol.expected),
+        needsCommits: [],
+        orphan,
+        file: file.path,
+        files: done
+      }
+    };
+  }
+
+  if (budget.calls >= limits.maxCalls) {
+    return { stop: needsHuman(`the limit of ${limits.maxCalls} AI calls per run was reached`, { files: done }) };
+  }
+  budget.calls++;
+  logger.info(`Asking the AI to resolve ${label}${what ? ` (${what})` : ''}...`);
+  const answer = await callProvider(complete, renderConflictPrompt(input.values));
+  if (answer.error) {
+    return { stop: needsHuman(`the AI provider failed: ${answer.error}`, { files: done }) };
+  }
+
+  const parsed = parseModelResponse(answer.text);
+  if (parsed.error) {
+    return { stop: needsHuman(`invalid AI answer for ${label}: ${parsed.error}`, { files: done }) };
+  }
+  const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours });
+
+  if (verdict.outcome === 'needs_dependency') {
+    return {
+      stop: {
+        resolved: false,
+        kind: 'needs_dependency',
+        reason: verdict.reason,
+        missingSymbols: [...new Set([...verdict.missingSymbols, ...missing.map(symbol => symbol.name)])],
+        missingFiles: missing.map(symbol => symbol.expected),
+        needsCommits: verdict.needsCommits,
+        orphan,
+        file: file.path,
+        files: done
+      }
+    };
+  }
+  if (verdict.outcome === 'needs_human') {
+    return { stop: needsHuman(`${label}: ${verdict.reason}`, { questions: verdict.questions, files: done }) };
+  }
+
+  // Accepted: apply it to this file only, and only inside the working tree
+  const target = path.resolve(cwd, file.path);
+  if (!target.startsWith(`${path.resolve(cwd)}${path.sep}`)) {
+    return { stop: needsHuman(`${label} resolves outside the repository`, { files: done }) };
+  }
+
+  if (verdict.action === 'drop') {
+    await git.raw(['rm', '-f', '--', file.path]);
+    return { entry: { path: file.path, action: 'drop', report: verdict.report } };
+  }
+
+  fs.writeFileSync(target, verdict.content, 'utf8');
+  await git.raw(['add', '--', file.path]);
+  for (const template of verifyCommands) {
+    const check = await runVerifyCommand(template, file.path, cwd);
+    if (!check.ok) {
+      return { stop: needsHuman(`the verify command "${check.command}" failed for ${label}${check.output ? `: ${check.output}` : ''}`, { files: done }) };
+    }
+  }
+  return { entry: { path: file.path, action: 'write', report: verdict.report } };
+}
+
 // Resolves the conflicts of `commits[index]`, which git left in progress, one file at a time:
 // each unmerged file goes to the model once, and its answer is only applied when it passes every
 // acceptance rule. Files are written and staged; the caller continues the cherry-pick (or aborts it
@@ -134,85 +225,9 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
     }
 
     const input = await buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure });
-    const biggest = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
-    if ([input.ours, input.theirs, input.conflicted].some(isBinary)) {
-      return needsHuman(`${label} is a binary file`, { files: done });
-    }
-    if (biggest > limits.maxFileBytes) {
-      return needsHuman(`${label} is larger than ${Math.round(limits.maxFileBytes / 1024)} KB`, { files: done });
-    }
-
-    // Every hunk edits a place that isn't on the release branch: the commit builds on unreleased
-    // work, which is a dependency, not something to guess around (no AI call needed)
-    const { orphan, missing } = input.checks;
-    if (orphan.total > 0 && orphan.orphans.length === orphan.total) {
-      return {
-        resolved: false,
-        kind: 'needs_dependency',
-        reason: `all ${orphan.total} hunk(s) of ${label} edit code that is not on the release branch`,
-        missingSymbols: missing.map(symbol => symbol.name),
-        missingFiles: missing.map(symbol => symbol.expected),
-        needsCommits: [],
-        orphan,
-        file: file.path,
-        files: done
-      };
-    }
-
-    if (budget.calls >= limits.maxCalls) {
-      return needsHuman(`the limit of ${limits.maxCalls} AI calls per run was reached`, { files: done });
-    }
-    budget.calls++;
-    logger.info(`Asking the AI to resolve ${label} (${commits[index].hash.slice(0, 8)})...`);
-    const answer = await callProvider(complete, renderConflictPrompt(input.values));
-    if (answer.error) {
-      return needsHuman(`the AI provider failed: ${answer.error}`, { files: done });
-    }
-
-    const parsed = parseModelResponse(answer.text);
-    if (parsed.error) {
-      return needsHuman(`invalid AI answer for ${label}: ${parsed.error}`, { files: done });
-    }
-    const verdict = evaluateModelResult(parsed.result, { filePath: file.path, ours: input.ours });
-
-    if (verdict.outcome === 'needs_dependency') {
-      return {
-        resolved: false,
-        kind: 'needs_dependency',
-        reason: verdict.reason,
-        missingSymbols: [...new Set([...verdict.missingSymbols, ...missing.map(symbol => symbol.name)])],
-        missingFiles: missing.map(symbol => symbol.expected),
-        needsCommits: verdict.needsCommits,
-        orphan,
-        file: file.path,
-        files: done
-      };
-    }
-    if (verdict.outcome === 'needs_human') {
-      return needsHuman(`${label}: ${verdict.reason}`, { questions: verdict.questions, files: done });
-    }
-
-    // Accepted: apply it to this file only, and only inside the working tree
-    const target = path.resolve(cwd, file.path);
-    if (!target.startsWith(`${path.resolve(cwd)}${path.sep}`)) {
-      return needsHuman(`${label} resolves outside the repository`, { files: done });
-    }
-
-    if (verdict.action === 'drop') {
-      await git.raw(['rm', '-f', '--', file.path]);
-      done.push({ path: file.path, action: 'drop', report: verdict.report });
-      continue;
-    }
-
-    fs.writeFileSync(target, verdict.content, 'utf8');
-    await git.raw(['add', '--', file.path]);
-    for (const template of verifyCommands) {
-      const check = await runVerifyCommand(template, file.path, cwd);
-      if (!check.ok) {
-        return needsHuman(`the verify command "${check.command}" failed for ${label}${check.output ? `: ${check.output}` : ''}`, { files: done });
-      }
-    }
-    done.push({ path: file.path, action: 'write', report: verdict.report });
+    const outcome = await resolveFileWithAi({ git, cwd, filePath: file.path, input, complete, budget, limits, verifyCommands, done, what: commits[index].hash.slice(0, 8) });
+    if (outcome.stop) return outcome.stop;
+    done.push(outcome.entry);
   }
 
   return { resolved: true, files: done };
@@ -221,6 +236,8 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
 module.exports = {
   DEFAULT_LIMITS,
   limitsFromConfig,
+  needsHuman,
+  resolveFileWithAi,
   splitCommand,
   runVerifyCommand,
   resolveCommitConflicts

@@ -29,6 +29,8 @@ program
   .option('--max-dependency-depth <n>', 'How many levels of dependencies to follow (default: release.dependencyMaxDepth, 3)')
   .option('--ignore-existing', 'Continue even when a release branch (release/*<TASK-ID>*) or an open/merged MR for the task already exists, instead of asking')
   .option('--accept-tree-differences', 'Release even when the release branch differs from the source branch in files with no explanation (hunks may be missing), instead of asking')
+  .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
+  .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--no-closure', 'Release only the commits that carry the task ID (and the ones given by hash), without adding the commits the task\'s code depends on')
   .option('--ai-resolve', 'When a cherry-pick conflicts, let the configured AI provider try to resolve it (sends the SOURCE CODE of the conflicted files to the provider) without asking; needs ai.enabled with a provider, model and key')
   .option('--no-ai-resolve', 'Never ask nor let the AI resolve cherry-pick conflicts: conflicts are aborted and reported, as before')

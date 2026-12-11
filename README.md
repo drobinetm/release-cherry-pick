@@ -81,6 +81,9 @@ node src/index.js release --branches PB-123,PB-124 --commits PB-123=3f2a9c1,8d1e
 # report the task as BLOCKED (--no-dependencies); without either you're asked (see below)
 node src/index.js release --branches PB-123 --with-dependencies --max-dependency-depth 2
 
+# Apply the final state of the task's files when its commits can't be applied one by one
+node src/index.js release --branches PB-123 --snapshot --ai-resolve
+
 # Release even if the release branch differs from the source in files with no explanation
 node src/index.js release --branches PB-123 --accept-tree-differences
 
@@ -101,6 +104,15 @@ In PowerShell, **quote comma-separated lists** (`-b "PB-123,PB-124"`): unquoted,
 A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
 
 **Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+### Snapshot strategy: when the commit series can't be applied
+
+Some series fail even though the work is fine: files renamed or moved on the base, or intermediate states that never existed there (the first commit conflicts with a change that a later commit of the same series undoes). When the series fails for such a reason — a deleted/renamed/added-on-one-side file, a later commit of the series touching the same files, prerequisites that nothing provides — the tool offers, once per task, to apply the **final state** of the files the task's commits touch instead (`--snapshot` accepts without asking and tries it for any failed series, `--no-snapshot` never offers it):
+
+1. For each file: *task state* = the file at the branch point plus the changes of **only the selected commits** that touch it, applied one after the other (3-way each), so other tasks' hunks in shared files — their constructor parameters, bindings, permissions — never come along.
+2. *Result* = 3-way merge of (release version, branch-point version, task state). Clean results are written and staged.
+3. Files that changed on both sides (wiring files) are merged by the AI when it is authorized (`--ai-resolve`; the same prompt and acceptance rules, with the task's closure as context) — otherwise the snapshot stops and the task is reported `CONFLICT` with the list.
+4. One commit `[TASK] snapshot of the task's final state (N file(s))` is created, the pre-push checks above run, and the MR description and the summary record that the snapshot strategy was used (a *Snapshot strategy* section; Draft + `ai-resolved` if the AI merged anything).
 
 ### Checks before anything is pushed
 
