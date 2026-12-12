@@ -384,3 +384,30 @@ test('answers left in a run directory are reused only when the tool wrote its ru
     fx.cleanup();
   }
 });
+
+test('a big file is no obstacle in host mode: the agent reads it from the request and answers with a hunk patch', async () => {
+  const filler = Array.from({ length: 4000 }, (_, index) => `filler line number ${index} with some padding text to make it long`);
+  const file = (value) => [...filler.slice(0, 100), `section=${value}`, ...filler.slice(100)].join('\n') + '\n';
+  const fx = createFixture();
+  try {
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('base', { 'big.conf': file('base') });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-1-x');
+    fx.commit('[PB-1] section for the task', { 'big.conf': file('task') });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging moves the section', { 'big.conf': file('staging') });
+    fx.git('push', '-q', 'origin', 'staging');
+    assert.ok(file('base').length > 150 * 1024, 'the file is bigger than a provider-sized limit');
+
+    const { code, out, seen } = await hostRun(fx, () => answers.raw({ status: 'resolved', file: 'big.conf', action: 'patch', content: undefined, confidence: 'high', patches: [{ hunkIndex: 1, decision: 'merged', replacement: 'section=staging+task', reason: 'both sides changed the section' }] }));
+    assert.equal(code, 0, out);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].request.limits.answerMode, 'patch');
+    assert.ok(seen[0].request.limits.maxFileBytes > file('base').length);
+    assert.match(fx.git('show', localReleases(fx)[0] + ':big.conf'), /section=staging\+task/);
+  } finally {
+    fx.cleanup();
+  }
+});

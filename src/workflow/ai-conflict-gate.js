@@ -48,7 +48,7 @@ async function createHostGate({ options, onEvent = null }) {
     host: channel,
     hostAgent: options.hostAgent || null,
     // Large budgets: the agent is not bound to a configured model's output limit
-    capabilities: { providerId: 'host', model: 'invoking-agent', toolCalling: false, structuredOutput: true, reasoning: false, contextWindow: 200000, maxOutput: 32000, mode: 'host', warnings: [], source: {} },
+    capabilities: { providerId: 'host', model: 'invoking-agent', toolCalling: false, structuredOutput: true, reasoning: false, contextWindow: 1000000, maxOutput: 32000, mode: 'host', warnings: [], source: {} },
     createToolSession: null,
     available: flag !== false,
     budget: { calls: 0 },
