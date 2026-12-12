@@ -122,6 +122,12 @@ function unresolvedImports(content, ours, { psr4, exists }) {
   return missing;
 }
 
+// Whether `candidate` (a relative path) resolves to a place inside `cwd`
+function isInsideRepo(cwd, candidate) {
+  const rel = path.relative(cwd, path.resolve(cwd, candidate));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 // Class constants (Roles::EXECUTIVE_ACCOUNT) the written files use that the class in the release tree does not define
 async function findMissingConstants({ git, cwd, files }) {
   const psr4 = await readPsr4Map(git, 'HEAD');
@@ -258,7 +264,8 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
 
     const psr4 = await readPsr4Map(git, 'HEAD');
     const releaseFiles = await treeFiles(git, 'HEAD');
-    const knownPath = (candidate) => releaseFiles.has(candidate) || ownership.owned.has(candidate) || fs.existsSync(path.resolve(cwd, candidate));
+    // The candidate comes from a class name the model wrote: it is only probed on disk when it stays inside the repository
+    const knownPath = (candidate) => releaseFiles.has(candidate) || ownership.owned.has(candidate) || (isInsideRepo(cwd, candidate) && fs.existsSync(path.resolve(cwd, candidate)));
     // Puts a file back as it is on the release branch
     const restore = async (item) => {
       if (item.release === null) await git.raw(['rm', '-f', '--ignore-unmatch', '--', item.file]);
@@ -494,4 +501,4 @@ function buildOwnershipReport(ownership, applied) {
   };
 }
 
-module.exports = { applyOwnership, describeOwnership, buildOwnershipReport, promisedIdentifiers, missingPromised };
+module.exports = { isInsideRepo, applyOwnership, describeOwnership, buildOwnershipReport, promisedIdentifiers, missingPromised };

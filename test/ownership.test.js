@@ -593,6 +593,12 @@ test('an answer that imports a class that exists nowhere is rejected and retried
   }
 });
 
+test('a path built from a model-written class name is only probed on disk inside the repository', () => {
+  const { isInsideRepo } = require('../src/git/ownership-apply');
+  assert.equal(isInsideRepo('/repo', 'app/Kpi/Dash.php'), true);
+  for (const outside of ['../etc/passwd', 'app/../../etc/passwd', '/etc/passwd', '.', '']) assert.equal(isInsideRepo('/repo', outside), false, outside);
+});
+
 test('a missing prerequisite the model could not name is searched by what the task hunks add', async () => {
   const { fx, tagged, git } = rolesScenario();
   try {
