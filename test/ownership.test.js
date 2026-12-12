@@ -547,6 +547,24 @@ test('net effect: what a later task hunk removes, or the source tip no longer ha
   assert.ok(!promised.some(id => /Ejecutivo|Cuentas/.test(id)), promised.join(','));
 });
 
+test('a hunk that only reformats (a line split in two, tabs turned into spaces) promises nothing; a word it really introduces is still promised', () => {
+  const reformat = hunkOf([
+    '    /**', '     * @return mixed', '     */',
+    '    if (',
+    '        ((Carbon::parse($reminder->hour))->diffinMinutes(Carbon::now()) == 0)',
+    '    ) {',
+    '    $reminders = Reminder::whereState(RemindersState::ABIERTO)'
+  ], [
+    '\t/**', '\t * @return mixed', '\t */',
+    '\tif (((Carbon::parse($reminder->hour))->diffinMinutes(Carbon::now()) == 0)',
+    '\t) {',
+    "\t$reminders = Reminder::where('state', 'Abierto')"
+  ]);
+  const promised = promisedIdentifiers(reformat.hunk, '<?php\n');
+  assert.ok(!promised.includes('mixed') && !promised.includes('diffinMinutes'), promised.join(','));
+  assert.ok(promised.includes('whereState') && promised.includes('RemindersState'), promised.join(','));
+});
+
 test('a creation hunk of a file the base already has is not a task hunk, even when it mentions an owned class', async () => {
   const fx = createFixture();
   try {

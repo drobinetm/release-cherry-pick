@@ -75,7 +75,11 @@ function promisedIdentifiers(hunk, ours, { tip = null, removedLater = null } = {
   const tipText = tip === null || tip === undefined ? null : String(tip);
   const tipWords = tipText === null ? null : wordsOf(tipText);
   const ids = new Set();
+  // What the hunk only moves or reformats (a line split in two, tabs turned into spaces) is not new: the same word on a removed line
+  // of the hunk was already there
+  const removedWords = wordsOf(removed(hunk).join('\n'));
   const consider = (token, inTip) => {
+    if (removedWords.has(token)) return;
     if (removedLater && removedLater.has(token)) return;
     if (tipWords && !inTip) return;
     ids.add(token);
