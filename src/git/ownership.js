@@ -492,6 +492,11 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
     const known = new Set(['id', 'created_at', 'updated_at', 'deleted_at']);
     const baseLines = await git.raw(['grep', '-h', '-E', '\\$table->|renameColumn', baseRef, '--', 'database/migrations']).catch(() => '');
     for (const line of baseLines.split('\n')) for (const column of extractMigrationColumns(line)) known.add(column);
+    // what an owned (included) migration creates is not missing any more
+    for (const [file] of owned) {
+      if (!isMigration(file)) continue;
+      for (const line of String((await tipContent(file)) || '').split('\n')) for (const column of extractMigrationColumns(line)) known.add(column);
+    }
     const used = new Map();
     const scan = (file, text) => {
       for (const line of String(text).split('\n')) for (const column of extractQueryColumns(line)) if (!known.has(column) && !used.has(column)) used.set(column, file);

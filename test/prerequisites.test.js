@@ -9,6 +9,8 @@ const assert = require('node:assert/strict');
 const { createFixture, runRelease } = require('./helpers/git-fixture');
 const { CONFLICT_PROMPT } = require('../src/ai/conflict-prompt');
 const { hostBlock } = require('../src/ai/host');
+const { simpleGit } = require('simple-git');
+const { computeOwnership } = require('../src/git/ownership');
 
 const PAGE = '<div>\n  <p>plain</p>\n</div>\n';
 const PAGE_WITH_CARD = '<div>\n  <p>plain</p>\n  <x-widgets.card />\n</div>\n';
@@ -215,5 +217,19 @@ test('two dependent tasks in one run: the base task is released and the dependen
     } finally {
       fx.cleanup();
     }
+  }
+});
+
+test('once the migration is taken along the column is no longer reported as missing', async () => {
+  const fx = migrationFixture();
+  try {
+    const git = simpleGit(fx.work);
+    const tagged = fx.git('log', '--format=%H', '--grep=^\\[PB-1\\]', 'origin/feature/PB-1-x');
+    const seeds = [{ hash: tagged, message: '[PB-1] list flagged items' }];
+    const base = { git, sourceRef: 'origin/feature/PB-1-x', stagingBranch: 'staging', taskId: 'PB-1', seeds };
+    assert.equal((await computeOwnership(base)).needs.length, 1);
+    assert.equal((await computeOwnership({ ...base, includeFiles: ['database/migrations/2026_06_23_000000_add_flag_to_items_table.php'] })).needs.length, 0);
+  } finally {
+    fx.cleanup();
   }
 });
