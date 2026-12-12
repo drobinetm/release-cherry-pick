@@ -914,7 +914,7 @@ async function runRelease(options = {}) {
             const unknownColumns = await findUnknownColumns({ git, releaseBranch: releaseBranch.branch, stagingBranch });
             if (unknownColumns.length > 0) {
               const text = unknownColumns.slice(0, 8).map(item => `${item.column} (${item.file})`).join(', ');
-              logger.warn(`${taskId} uses columns not present on ${stagingBranch}: ${text} — adapt the queries or include the migration`);
+              logger.warn(`${taskId} uses columns not present on ${stagingBranch}: ${text} — include its migration with the task (migrations are never rewritten)`);
               releaseStatus.addNote(taskId, `Uses columns not present on ${stagingBranch}: ${text}`);
               // The migrations that create them live on the source branch and are NOT part of the release: say which, never take them
               const candidates = await findMigrationsFor({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, columns: unknownColumns });

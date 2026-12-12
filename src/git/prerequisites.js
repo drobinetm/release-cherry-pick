@@ -93,6 +93,7 @@ function describePrerequisites(analysis, taskId) {
   const lines = [`${taskId} needs code that is not on the base and that other work adds: ${names.join('; ')}${more}.`];
   const authors = [...new Set(analysis.needs.map(item => item.introducedBy && item.introducedBy.author).filter(Boolean))];
   if (analysis.tasks.length > 0) lines.push(`  Introduced by tagged work: ${analysis.tasks.map(task => `${task.taskId} (${task.commits.length} commit(s))`).join(', ')}`);
+  if (analysis.needs.some(item => item.kind === 'migration')) lines.push('  A migration is a schema (and maybe data) change: take it along (answer include) only when the team agrees it ships with this release; it is never edited.');
   if (analysis.untagged > 0) lines.push(`  ${analysis.untagged} of them were added by untagged commits${authors.length ? ` (${authors.slice(0, 3).join(', ')})` : ''}`);
   if (analysis.releases.length > 0) {
     lines.push(`  A release that already carries it exists: ${analysis.releases.join(', ')} — get it merged into the base first, then run ${taskId} again.`);

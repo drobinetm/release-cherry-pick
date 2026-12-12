@@ -10,7 +10,7 @@ const { BASE_PROMPT, CONFLICT_PROMPT, INSERTIONS } = require('../src/ai/conflict
 const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
 test('the release rules are identical in AGENTS.md, CLAUDE.md and the conflict prompt', () => {
-  assert.equal(RELEASE_RULES.length, 9);
+  assert.equal(RELEASE_RULES.length, 10);
   for (const rule of RELEASE_RULES) {
     assert.ok(read('AGENTS.md').includes(`- ${rule}`), `AGENTS.md: ${rule}`);
     assert.ok(read('CLAUDE.md').includes(`- ${rule}`), `CLAUDE.md: ${rule}`);

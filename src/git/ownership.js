@@ -9,6 +9,7 @@ const { parseLogPatches, added, isAlreadyApplied, RECORD } = require('./hunks');
 const { merge3 } = require('./snapshot');
 
 const defaultGit = createGit();
+const { extractQueryColumns, extractMigrationColumns } = require('./schema-check');
 
 const ADDED = new Set(['A', 'R', 'C']);
 const MAX_TEXT_BYTES = 400 * 1024;
@@ -246,6 +247,28 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
     if (tipFiles.has(file) && !baseFiles.has(file) && !never(file) && !owned.has(file)) owned.set(file, { reason: 'prerequisite included at your request', detail: (addedBy.get(file) || []).map(commit => commit.hash.slice(0, 8)).join(', ') });
   }
 
+  // A migration taken along as a prerequisite brings its table's other migrations of the branch (they form a sequence) and the
+  // seeders those run by name: they are the same change, shipped as the branch has them
+  const tablesOf = (text) => [...String(text).matchAll(/Schema::(?:table|create)\(\s*['"](\w+)['"]/g)].map(match => match[1]);
+  const isMigration = (file) => /^database\/migrations\/[^/]+\.php$/.test(file);
+  const includedMigrations = [...owned].filter(([file, item]) => isMigration(file) && /^prerequisite included/.test(item.reason)).map(([file]) => file);
+  if (includedMigrations.length > 0) {
+    const tables = new Set();
+    for (const file of includedMigrations) for (const table of tablesOf(await tipContent(file))) tables.add(table);
+    for (const file of newAtTip) {
+      if (!isMigration(file) || owned.has(file) || never(file)) continue;
+      const content = await tipContent(file);
+      if (isText(content) && tablesOf(content).some(table => tables.has(table))) owned.set(file, { reason: 'prerequisite included at your request (same table as an included migration)', detail: (addedBy.get(file) || []).map(commit => commit.hash.slice(0, 8)).join(', ') });
+    }
+    for (const [file] of [...owned]) {
+      if (!isMigration(file)) continue;
+      for (const match of String((await tipContent(file)) || '').matchAll(/['"]--class['"]\s*=>\s*['"](\w+)['"]/g)) {
+        const seeder = `database/seeders/${match[1]}.php`;
+        if (newAtTip.includes(seeder) && !owned.has(seeder)) owned.set(seeder, { reason: 'prerequisite included at your request (seeder run by an included migration)', detail: (addedBy.get(seeder) || []).map(commit => commit.hash.slice(0, 8)).join(', ') });
+      }
+    }
+  }
+
   const shared = new Map();
   const skipped = [];
   const providers = new Map();
@@ -459,6 +482,33 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
       const provider = newAtTip.find(candidate => !never(candidate) && ref.satisfiedBy(pathIndex([candidate])));
       if (!provider || needs.some(need => need.expected === provider && need.file === file)) continue;
       needs.push({ kind: ref.kind, name: ref.name, file, expected: provider, adders: (addedBy.get(provider) || []).map(commit => commit.hash) });
+    }
+  }
+
+  // Columns the task's code queries that no migration of the base creates, and that a migration the branch adds does: the code cannot
+  // work on the base's schema without it. Only reported (kind 'migration'); the person decides, and a migration is never edited.
+  const migrationFiles = newAtTip.filter(file => /^database\/migrations\/[^/]+\.php$/.test(file) && !never(file));
+  if (migrationFiles.length > 0) {
+    const known = new Set(['id', 'created_at', 'updated_at', 'deleted_at']);
+    const baseLines = await git.raw(['grep', '-h', '-E', '\\$table->|renameColumn', baseRef, '--', 'database/migrations']).catch(() => '');
+    for (const line of baseLines.split('\n')) for (const column of extractMigrationColumns(line)) known.add(column);
+    const used = new Map();
+    const scan = (file, text) => {
+      for (const line of String(text).split('\n')) for (const column of extractQueryColumns(line)) if (!known.has(column) && !used.has(column)) used.set(column, file);
+    };
+    for (const [file] of owned) {
+      if (!file.endsWith('.php') || file.startsWith('database/')) continue;
+      const content = await stateContent(file);
+      if (isText(content)) scan(file, content);
+    }
+    for (const [file, item] of shared) scan(file, item.hunks.map(entry => added(entry.hunk).join('\n')).join('\n'));
+    for (const [column, file] of used) {
+      for (const migration of migrationFiles) {
+        const content = await tipContent(migration);
+        if (!isText(content) || !content.split('\n').some(line => extractMigrationColumns(line).includes(column))) continue;
+        needs.push({ kind: 'migration', name: column, file, expected: migration, adders: (addedBy.get(migration) || []).map(commit => commit.hash) });
+        break;
+      }
     }
   }
 

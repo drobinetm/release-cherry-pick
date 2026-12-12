@@ -9,7 +9,8 @@ A real release of a task was incomplete: it used the commits tagged with the tas
 - A tag is a hint, not completeness: a commit belongs to the task if its message carries the task ID or the task's code depends on it. Build the closure by file history; the commit that added a referenced file belongs to the task.
 - Look for an existing release branch or MR of the task before building one: the team's branch may be the right base.
 - Green tests do not prove completeness: compare the release with the source tip (parity) and check that the views, classes and config files the included files reference exist.
-- staging is not develop: compare the database schema and adapt the queries to the columns the base has, instead of copying develop's.
+- GitFlow: whatever is on staging went through develop, so the task branch (which merged develop) is the reference. When both sides change the same lines and contradict, the task's version prevails; keep what only staging has and the task did not touch (hotfixes, newer unrelated work); when both are valid, combine them; environment config (URLs, keys, flags) stays as on staging; if unsure, ask the author instead of guessing.
+- The migrations and seeders the task's code needs belong to the task's release: bring them as the branch has them, never rewrite them or the queries to fit staging's schema; a later fix to them ships with its own release.
 - In shared files carry only the task's own hunks; other tasks' constructor parameters, bindings and permissions leak otherwise.
 - Never discard behaviour that exists only in OURS (extra redirects, permission checks, imports) because the commit deleted something it never saw: return needs_human.
 - Sort inputs before comm or join, and do not use loose regexes (role also matches Controller).

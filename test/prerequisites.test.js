@@ -128,3 +128,60 @@ test('the model is told to check the prerequisites itself: in the conflict promp
   assert.match(block, /needs_dependency/);
   assert.match(block, /git branch -r --contains/);
 });
+
+// The task's code queries a column that no migration of the base creates and that a migration of the branch (untagged) does
+function migrationFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('base', { 'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'App\\\\': 'app/' } } }), 'database/migrations/2026_01_01_000000_create_items_table.php': "<?php\n$table->string('name');\n", 'app/Items.php': '<?php\nclass Items {\n    public function all() { return 1; }\n}\n' });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-1-x');
+  fx.commit('add the flag column (untagged)', { 'database/migrations/2026_06_23_000000_add_flag_to_items_table.php': "<?php\n$table->boolean('flag');\n" });
+  fx.commit('[PB-1] list flagged items', { 'app/Items.php': "<?php\nclass Items {\n    public function all() { return 1; }\n    public function flagged() { return Item::where('flag', 1)->get(); }\n}\n" });
+  fx.push('feature/PB-1-x');
+  fx.git('checkout', '-q', 'staging');
+  return fx;
+}
+
+test('a column the task queries that only a migration of the branch creates is a prerequisite; "include" takes the migration', () => {
+  const fx = migrationFixture();
+  try {
+    const plan = ndjson(run(fx, {}, ['--plan', '--json']).stdout).find(event => event.event === 'plan').plan;
+    const need = plan.tasks[0].prerequisites.needs[0];
+    assert.deepEqual([need.kind, need.name, need.expected], ['migration', 'flag', 'database/migrations/2026_06_23_000000_add_flag_to_items_table.php']);
+    assert.match(plan.tasks[0].prerequisites.summary, /A migration is a schema/);
+
+    const { code, out } = run(fx, { prerequisites: 'include' });
+    assert.equal(code, 0, out);
+    const branch = fx.localBranches().find(name => name.startsWith('release/'));
+    assert.ok(branch, out);
+    assert.match(fx.git('show', `${branch}:database/migrations/2026_06_23_000000_add_flag_to_items_table.php`), /boolean\('flag'\)/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('an included migration brings the other migrations of its table and the seeder they run, as the branch has them', () => {
+  const fx = createFixture();
+  try {
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('base', { 'composer.json': JSON.stringify({ autoload: { 'psr-4': { 'App\\\\': 'app/' } } }), 'database/migrations/2026_01_01_000000_create_items_table.php': "<?php\nSchema::create('items', function ($table) { $table->string('name'); });\n", 'app/Items.php': '<?php\nclass Items {\n    public function all() { return 1; }\n}\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-1-x');
+    fx.commit('add the flag column (untagged)', { 'database/migrations/2026_06_23_000000_add_flag_to_items_table.php': "<?php\nSchema::table('items', function ($table) { $table->boolean('flag'); });\n" });
+    fx.commit('drop the old column and backfill (untagged)', { 'database/migrations/2026_06_25_000000_drop_old_from_items_table.php': "<?php\nArtisan::call('db:seed', ['--class' => 'BackfillItems']);\nSchema::table('items', function ($table) { $table->dropColumn('old'); });\n", 'database/seeders/BackfillItems.php': '<?php\nclass BackfillItems {}\n', 'database/migrations/2026_06_26_000000_other_table.php': "<?php\nSchema::create('other', function ($table) { $table->string('x'); });\n" });
+    fx.commit('[PB-1] list flagged items', { 'app/Items.php': "<?php\nclass Items {\n    public function all() { return 1; }\n    public function flagged() { return Item::where('flag', 1)->get(); }\n}\n" });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    const { code, out } = run(fx, { prerequisites: 'include' });
+    assert.equal(code, 0, out);
+    const branch = fx.localBranches().find(name => name.startsWith('release/'));
+    const files = fx.git('ls-tree', '-r', '--name-only', branch).split('\n');
+    assert.ok(files.includes('database/migrations/2026_06_23_000000_add_flag_to_items_table.php'));
+    assert.ok(files.includes('database/migrations/2026_06_25_000000_drop_old_from_items_table.php'), 'the later migration of the same table');
+    assert.ok(files.includes('database/seeders/BackfillItems.php'), 'the seeder it runs');
+    assert.ok(!files.includes('database/migrations/2026_06_26_000000_other_table.php'), 'a migration of another table stays out');
+  } finally {
+    fx.cleanup();
+  }
+});
