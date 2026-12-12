@@ -25,7 +25,7 @@ const { expandCommitsWithClosure } = require('./closure-flow');
 const { checkExistingRelease } = require('./existing-release-flow');
 const { resolveMissingCommits } = require('./missing-commits-flow');
 const { checkTreeParity, confirmUnexplainedDifferences } = require('../git/parity');
-const { findUnknownColumns } = require('../git/schema-check');
+const { findUnknownColumns, findMigrationsFor } = require('../git/schema-check');
 const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig, runVerifyCommand } = require('./conflict-resolution');
 const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
@@ -916,6 +916,15 @@ async function runRelease(options = {}) {
               const text = unknownColumns.slice(0, 8).map(item => `${item.column} (${item.file})`).join(', ');
               logger.warn(`${taskId} uses columns not present on ${stagingBranch}: ${text} — adapt the queries or include the migration`);
               releaseStatus.addNote(taskId, `Uses columns not present on ${stagingBranch}: ${text}`);
+              // The migrations that create them live on the source branch and are NOT part of the release: say which, never take them
+              const candidates = await findMigrationsFor({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, columns: unknownColumns });
+              for (const item of candidates) {
+                const advice = item.migrations.length > 0
+                  ? `${item.column}: not released, created by ${item.migrations.slice(0, 3).join(', ')} on the source branch — a schema (and maybe data) change: decide with the team and release it BEFORE this one`
+                  : `${item.column}: no migration of the source branch creates it`;
+                logger.warn(`  ${advice}`);
+                releaseStatus.addNote(taskId, `Schema: ${advice}`);
+              }
             }
           } catch (error) {
             logger.warn(`Could not compare the queries with the base schema: ${error.message}`);

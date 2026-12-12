@@ -72,4 +72,25 @@ async function findUnknownColumns({ git = defaultGit, releaseBranch, stagingBran
   return [...unknown].map(([column, where]) => ({ column, file: where })).sort((a, b) => a.column.localeCompare(b.column));
 }
 
-module.exports = { findUnknownColumns, extractQueryColumns, extractMigrationColumns };
+// Migrations of the source branch that the base does not have and that create (or mention) the columns the release uses but the
+// base lacks: [{ column, migrations: [file] }]. A migration is a schema (and often data) change: it is only reported, never taken.
+async function findMigrationsFor({ git = defaultGit, sourceRef, stagingBranch, columns }) {
+  const onBase = new Set((await git.raw(['ls-tree', '-r', '--name-only', `origin/${stagingBranch}`, '--', 'database/migrations']).catch(() => '')).split('\n').filter(Boolean));
+  const result = [];
+  for (const { column } of columns) {
+    const stem = column.replace(/_(id|type)$/, '');
+    const patterns = [`['"]${column}['"]`, ...(stem !== column ? [`morphs\\(\\s*['"]${stem}['"]`] : [])];
+    const found = new Set();
+    for (const pattern of patterns) {
+      const raw = await git.raw(['grep', '-l', '-E', pattern, sourceRef, '--', 'database/migrations']).catch(() => '');
+      for (const line of raw.split('\n')) {
+        const file = line.slice(line.indexOf(':') + 1);
+        if (file && !onBase.has(file)) found.add(file);
+      }
+    }
+    result.push({ column, migrations: [...found].sort() });
+  }
+  return result;
+}
+
+module.exports = { findUnknownColumns, findMigrationsFor, extractQueryColumns, extractMigrationColumns };
