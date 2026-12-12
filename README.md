@@ -307,6 +307,12 @@ Any option missing from the file is filled in from these defaults when it's load
 
 GitLab authentication uses a personal access token stored in `gitlab.token` (or the `GITLAB_TOKEN` environment variable, which takes effect when the config value is empty). The GitLab host and project path are both resolved from the `origin` remote URL (SSH `git@host:group/proj.git`, `ssh://…`, or HTTPS, with or without credentials) — no `projectId` is stored. Set `gitlab.host` only when the remote's host isn't the GitLab web host, e.g. an SSH alias from `~/.ssh/config`. The AI API key can also be supplied via `RELEASE_CHERRY_PICK_AI_KEY` or the provider's own environment variable (e.g. `ANTHROPIC_API_KEY`) instead of the config file.
 
+## Order between tasks that depend on each other
+
+**Release the base first.** The tool does not stack one task on another inside a single run. When a task needs code that only another unreleased task adds (a class, a component or view, a config file, a column created by a migration), it stops that task as **BLOCKED** before creating anything and says what to release first, unless the base is already on the base branch (staging). Passing `PB-T1424,PB-T1468` together does not change that: `PB-T1468` is released and `PB-T1424` stays BLOCKED, in either order (a test pins both).
+
+So: run `--plan` for every task, release the base task, get it merged into staging, then release the dependent ones. A task is only as complete as its prerequisites: a tag is a hint, not completeness. See `prerequisites` in the plan and `docs/host-mode.md`.
+
 ## Driving it from an agent (Claude Code, OpenCode, Codex, Cursor…)
 
 In **host mode** the agent that runs the tool is its AI: no provider, model or key to configure, and the model that answers is the one already active in the agent's session. It works the same in any agent that can run shell commands and read and write files, OpenCode included.

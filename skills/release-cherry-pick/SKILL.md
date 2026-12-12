@@ -26,6 +26,10 @@ The user gives you the task(s) to release, for example `PB-T1424: Centralize rem
 - **Release branch name and base branch:** derived by the tool (`release/<source name>`, based on the configured staging branch, `git.stagingBranch`).
 - **Settings:** stored per repository by the tool (`~/.release-cherry-pick/`). Run `release-cherry-pick config --show` to read them. Only if there is no config for this repository, ask the user to run `release-cherry-pick config --init` once.
 
+## Several tasks: respect the order of their dependencies
+
+The tool does **not** stack one task on another inside a run: a task that needs code only another unreleased task adds is BLOCKED (nothing created) unless that base is already on staging, whatever the order of the list. So when the user gives several tasks: plan them all, tell the user which depends on which (`prerequisites`), release the **base** tasks first (one run each), have them merged into staging, then the dependent ones. Never pass a dependent task together with its base expecting them to be chained.
+
 ## Workflow
 
 1. **Check.** From the repository root, `git status` must be clean. The command is `release-cherry-pick release …` (the `release` subcommand is required; or `node <path>/src/index.js release …`).

@@ -185,3 +185,35 @@ test('an included migration brings the other migrations of its table and the see
     fx.cleanup();
   }
 });
+
+// Two tasks that depend on each other in ONE run: the tool does not stack the second on the first; the dependent is BLOCKED
+// (it needs what the base task adds, which is not on the base yet) whatever the order of the list
+function chainFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  fx.commit('page', { 'resources/views/page.blade.php': PAGE });
+  fx.git('push', '-q', 'origin', 'staging');
+  fx.branch('feature/PB-9-base');
+  fx.commit('[PB-9] add the card component', { 'resources/views/components/widgets/card.blade.php': COMPONENT });
+  fx.push('feature/PB-9-base');
+  fx.branch('feature/PB-1-x', 'feature/PB-9-base');
+  fx.commit('[PB-1] render the card on the page', { 'resources/views/page.blade.php': PAGE_WITH_CARD });
+  fx.push('feature/PB-1-x');
+  fx.git('checkout', '-q', 'staging');
+  return fx;
+}
+
+test('two dependent tasks in one run: the base task is released and the dependent one is BLOCKED, in any order', () => {
+  for (const list of ['PB-9,PB-1', 'PB-1,PB-9']) {
+    const fx = chainFixture();
+    try {
+      const { code, out } = runRelease(fx, ['-b', list], { ...accept, prerequisites: 'stop' }, { files: true });
+      assert.equal(code, 0, out);
+      assert.match(out, /\[PB-9\] release\/PB-9-base — PROCEDE/, list);
+      assert.match(out, /\[PB-1\] release\/PB-1-x — BLOCKED/, list);
+      assert.match(out, /Total: 2 \| PROCEDE: 1 \| NO PROCEDE: 0 \| CONFLICT: 0 \| SKIPPED: 0 \| BLOCKED: 1/, list);
+    } finally {
+      fx.cleanup();
+    }
+  }
+});
