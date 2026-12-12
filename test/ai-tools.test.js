@@ -147,6 +147,28 @@ test('lint runs only the configured verify commands on a safe path', async () =>
   }
 });
 
+test('the result cap never leaves half a multibyte character behind', async () => {
+  const { fx, make } = scenario();
+  try {
+    fx.git('checkout', '-q', 'feature/PB-T1-x');
+    fx.commit('[PB-T1] accents', { 'app/Acc.php': '\u00e9'.repeat(100) + '\n' });
+    fx.push('feature/PB-T1-x');
+    const cut = (await make({ maxResultBytes: 60 }).call('read_file', { ref: 'source', path: 'app/Acc.php' })).text;
+    const kept = cut.split('\n... (result cut')[0];
+    assert.ok(Buffer.byteLength(kept, 'utf8') <= 60);
+    assert.doesNotMatch(kept, /\uFFFD/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('git_log with a symbol says so when the symbol history comes back empty', async () => {
+  let logs = 0;
+  const git = { raw: async (args) => (args[0] === 'log' && logs++ === 0 ? 'abc1234 [PB-T1] subject\n' : '') };
+  const box = createToolbox({ git, cwd: '/repo', stagingBranch: 'staging', sourceRef: 'origin/feature/x' });
+  assert.match((await box.call('git_log', { symbol: 'GONE' })).text, /no commit of the source range adds or removes GONE/);
+});
+
 test('arguments are validated and results are capped; every call is logged', async () => {
   const { fx, make } = scenario();
   try {
