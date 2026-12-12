@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { AppError } = require('../utils/errors');
+const logger = require('../utils/logger');
 
 function parseBranchListFile(filePath) {
   const fullPath = path.resolve(filePath);
@@ -15,12 +16,19 @@ function parseBranchListFile(filePath) {
   const lines = content.split('\n').filter(line => line.trim());
 
   const branches = [];
+  const ignored = [];
 
   for (const line of lines) {
     const parsed = parseBranchLine(line);
     if (parsed) {
       branches.push(parsed);
+    } else if (!line.trim().startsWith('#')) {
+      ignored.push(line.trim());
     }
+  }
+
+  if (ignored.length > 0) {
+    logger.warn(`${ignored.length} line(s) of ${path.basename(fullPath)} are not "TASK-ID: description" and were ignored: ${ignored.slice(0, 3).join(' | ')}${ignored.length > 3 ? ' | ...' : ''}`);
   }
 
   return branches;
@@ -36,7 +44,8 @@ const EXTRA_COMMITS = /\s*\[\s*(\+[0-9a-f]{4,40}(?:\s*,\s*\+[0-9a-f]{4,40})*)\s*
 function parseBranchLine(line) {
   // Pattern: *TASK-ID*: Description [+hash, +hash]
   // Example: *PB-I3217*: Al gestionar autos de una póliza... [+3f2a9c1]
-  const match = line.match(/^\*?([A-Z]+-[A-Z0-9]+)\*?:\s*(.+)$/);
+  // A leading list marker ("- ", "1. ", "1) ") is tolerated, so a markdown list works as a task file
+  const match = line.replace(/^\s*(?:[-•]\s+|\d+[.)]\s+)/, '').match(/^\*?([A-Z]+-[A-Z0-9]+)\*?:\s*(.+)$/);
 
   if (match) {
     let description = match[2].trim();

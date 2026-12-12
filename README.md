@@ -51,6 +51,15 @@ pnpm add release-cherry-pick               # local
 pnpm add --global release-cherry-pick      # global
 ```
 
+### Updating
+
+```bash
+release-cherry-pick update           # runs: npm install -g release-cherry-pick@latest
+release-cherry-pick update --check   # only says whether a newer version is published
+```
+
+When a newer version is published, the tool prints one line on stderr (`Update available: release-cherry-pick 1.2.0 → 1.3.0`). The lookup is cached in `update-check.json` in the configuration directory and refreshed in the background at most once a day, so it never slows a command down. It stays quiet in CI, with `--json`, when stderr is not a terminal, and when `RELEASE_CHERRY_PICK_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER=1`) is set. `RELEASE_CHERRY_PICK_REGISTRY` points the lookup at another npm registry. A local install is updated with `npm install release-cherry-pick@latest`; with `npx`, use `npx release-cherry-pick@latest`. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 To work on the CLI itself, clone the repository and run `npm install`, then `npm run setup` to install the git hooks.
 
 ## Usage
@@ -234,6 +243,8 @@ node src/index.js config --show
 *PB-I3220*: Corregir redirección del login [+3f2a9c1, +8d1e004]
 ```
 
+A markdown list works too (`- PB-I3217: ...`, `1. PB-I3217: ...`), lines starting with `#` are comments, and any other line is reported as ignored instead of being dropped silently. Pass the file with `--file tasks.txt` (an agent given a file of tasks does exactly that, see below).
+
 The tool resolves each task ID to its real branch automatically — local first, then `origin` (see above) — asking you to disambiguate if more than one branch matches. An optional `[+hash, ...]` at the end of a line adds those commits to the task's cherry-pick (see "Commits missing the task tag" above); it isn't part of the description used for the MR title.
 
 ### Configuration file
@@ -332,6 +343,8 @@ npx skills add drobinetm/agent-toolkit --skill release-cherry-pick -a claude-cod
 ```
 
 Or copy the folder by hand: Claude Code `.claude/skills/release-cherry-pick/` (`~/.claude/skills/` for all projects), OpenCode `.opencode/skills/release-cherry-pick/` (`~/.config/opencode/skills/` for all projects), or `.agents/skills/` for the agents that read that path.
+
+When the user gives a **file with the tasks** (one "TASK-ID: description" per line), the skill passes it as is with `--file <path>` instead of `-b`, so the plan, the run and the summary cover every task of the file; the description of each line is the MR title unless `--title` overrides it.
 
 The flow the skill runs: `release-cherry-pick release -b <TASK> --plan --json` (read-only) → an answers file → `release-cherry-pick release -b <TASK> --ai-mode host --json --answers <file> --host-agent <name>` in the background → the agent answers each `request-<n>.json` with a `response-<n>.json`. Nothing is pushed without `--push`. Before releasing, the plan checks what the task's hunks need: a class, a Blade component or view, or a config file that is not on the base and that only other commits of the source branch add (for example a base refactor the task was built on). When something is missing the plan lists it under `prerequisites` (who introduced it, the branches that carry it, a release that already carries it) and the real run stops with the task BLOCKED before creating anything, telling you what to release first; `--answers` `prerequisites@TASK` = `include` takes the providing files along. Full contract: [`docs/host-mode.md`](docs/host-mode.md).
 

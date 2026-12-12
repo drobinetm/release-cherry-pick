@@ -26,6 +26,8 @@ The user gives you the task(s) to release, for example `PB-T1424: Centralize rem
 - **Release branch name and base branch:** derived by the tool (`release/<source name>`, based on the configured staging branch, `git.stagingBranch`).
 - **Settings:** stored per repository by the tool (`~/.release-cherry-pick/`). Run `release-cherry-pick config --show` to read them. Only if there is no config for this repository, ask the user to run `release-cherry-pick config --init` once.
 
+**A file with the tasks.** When the user gives a file (a path to a text file with one "TASK-ID: description" per line, a markdown list also works), do not copy its tasks into `-b`: pass the file as is with `--file <path>` (same options otherwise: `--plan --json`, `--answers`, …). The tool reads the file, resolves every task to its branch, uses each line's description as the task's MR title and reports the lines it could not read. Read the file first only to tell the user how many tasks it holds. `--file` and `-b` are not combined: use one of them.
+
 ## Several tasks: dependencies come first
 
 When the user gives several tasks, pass them all in one run (`-b A,B`), with each task's title: `--title "A=<title>"`. If a task needs code another task of the run adds, the tool releases the base first (whatever the order of the list) and **stacks** the dependent release on it; the dependent MR targets the base's release branch. A dependent task whose base is **not** in the run is BLOCKED (nothing created) unless the base is already on staging: then release the base first. Tell the user which task depends on which (`prerequisites` in the plan).
