@@ -599,6 +599,15 @@ async function runRelease(options = {}) {
                     }
                   }
                 }
+                if (foundation && !foundation.mrLink && !noRemote && config.release.autoCreateMR) {
+                  // a release of an earlier run: its MR is what the dependent one must wait for
+                  try {
+                    const open = (await gitlab.findMergeRequestsForTask(config, foundation.taskId)).find(mr => mr.sourceBranch === foundation.branch && mr.state === 'opened');
+                    if (open) foundation.mrLink = open.url;
+                  } catch (error) {
+                    logger.warn(`Could not look up the MR of ${foundation.branch}: ${error.message}`);
+                  }
+                }
                 if (foundation) {
                   logger.info(`${taskId} needs what ${foundation.taskId} adds: stacking its release on ${foundation.branch}`);
                   releaseStatus.addNote(taskId, `Stacked on ${foundation.taskId} (${foundation.branch}): it needs code that release adds`);

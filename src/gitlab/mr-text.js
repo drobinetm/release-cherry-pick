@@ -56,13 +56,18 @@ const words = (language) => TEXT[normalizeLanguage(language)];
 
 // "[PB-1] feat(reminder): implement X." -> "Implement X"
 function cleanSubject(subject) {
-  const text = String(subject || '')
+  const first = String(subject || '').split('\n')[0];
+  const text = first
+    .replace(/\s*\[[A-Za-z]+-[A-Za-z]*\d+[A-Za-z0-9]*\]:?\s*/g, ' ')
+    .trim()
+    .replace(/\s\d\.\s.*$/, '')
     .replace(/^\s*\[[A-Za-z]+-[A-Za-z]*\d+[A-Za-z0-9]*\]:?\s*/, '')
     .replace(/^(feat|fix|refactor|chore|docs|test|perf|style|build|ci)(\([^)]*\))?!?:\s*/i, '')
     .replace(/\s*\[,?\d+\]\s*$/, '')
     .replace(/\.$/, '')
     .trim();
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+  const short = text.length > 110 ? `${text.slice(0, 107).replace(/\s+\S*$/, '')}...` : text;
+  return short ? short.charAt(0).toUpperCase() + short.slice(1) : '';
 }
 
 // Title, branch facts and a one-line statement of what the MR is

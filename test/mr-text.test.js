@@ -111,3 +111,10 @@ test('in Spanish the tool\'s own reasons are translated and repeated lines are l
   assert.match(es, /no se aplica limpiamente sobre la versión de la tarea; omitido/);
   assert.match(buildOwnershipSection(report, 'en'), /2 not referenced by the task/);
 });
+
+test('the subjects of the "what it resolves" list are one clean line: no task tag anywhere, no enumerated body, bounded', () => {
+  assert.equal(cleanSubject("fix: [PB-T1424] Toolbar's table from init datatable."), "Toolbar's table from init datatable");
+  assert.equal(cleanSubject('[PB-T1424]: fix several issues in reminders logic 1. fix the notifications 2. fix the export'), 'Fix several issues in reminders logic');
+  assert.equal(cleanSubject('[PB-1] feat(x): first line\nsecond line of the body'), 'First line');
+  assert.ok(cleanSubject('[PB-1] ' + 'word '.repeat(60)).length <= 110);
+});
