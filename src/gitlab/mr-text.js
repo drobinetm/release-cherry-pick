@@ -93,4 +93,20 @@ function buildResolvesSection({ language, commits = [] }) {
   return `## ${w.resolves}\n\n${shown.join('\n')}`;
 }
 
-module.exports = { TEXT, words, normalizeLanguage, cleanSubject, buildSummarySection, buildResolvesSection };
+// The tool's own reasons, in Spanish for the "es" language (anything else stays as written)
+const REASONS_ES = [
+  ['not referenced by the task', 'no referenciado por la tarea'],
+  ['documentation, lock or scratch file', 'documentación, archivos lock o temporales'],
+  ['not on the source tip any more', 'ya no está en la punta de la rama de origen'],
+  ['belongs to another task', 'pertenece a otra tarea'],
+  ['the place the hunk edits is not in the file', 'el lugar que edita el hunk no está en el archivo'],
+  ['does not apply cleanly onto the task version of the file; skipped', 'no se aplica limpiamente sobre la versión de la tarea; omitido']
+];
+function translateReason(text, language) {
+  if (normalizeLanguage(language) !== 'es') return text;
+  let result = String(text);
+  for (const [english, spanish] of REASONS_ES) result = result.split(english).join(spanish);
+  return result;
+}
+
+module.exports = { translateReason, TEXT, words, normalizeLanguage, cleanSubject, buildSummarySection, buildResolvesSection };

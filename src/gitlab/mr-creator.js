@@ -6,7 +6,7 @@ const gitlab = require('./client');
 const { generateMRTitleAndDescription } = require('./ai-description');
 const { AI_LABEL, AI_DECIDED_LABEL, touchedByAi, hasDecided, buildAiReportSection, buildAiDecidedSection } = require('../report/ai-report');
 
-const { words, normalizeLanguage, buildSummarySection, buildResolvesSection } = require('./mr-text');
+const { words, normalizeLanguage, translateReason, buildSummarySection, buildResolvesSection } = require('./mr-text');
 
 function buildFallbackTitle(config, taskId, description) {
   const format = (config.release && config.release.mrTitleFormat) || '[{taskId}] {description}';
@@ -55,11 +55,11 @@ function buildOwnershipSection(report, language = 'en') {
     lines.push('', `${L.shared}:`, ...report.shared.slice(0, 30).map(item => `- \`${item.file}\` — ${item.hunks} ${L.hunks} ${item.commits.join(', ')}`));
   }
   const reasons = Object.entries(report.leftByReason || {});
-  if (reasons.length > 0) lines.push('', `${L.left} (${report.leftOut} ${L.leftWord}): ${reasons.map(([reason, count]) => `${count} ${reason}`).join('; ')}.`);
+  if (reasons.length > 0) lines.push('', `${L.left} (${report.leftOut} ${L.leftWord}): ${reasons.map(([reason, count]) => `${count} ${translateReason(reason, language)}`).join('; ')}.`);
   if (report.wiring.length > 0) lines.push('', `${L.wiring}: ${report.wiring.map(file => `\`${file}\``).join(', ')}.`);
   if ((report.addAdd || []).length > 0) lines.push('', `${L.addAdd}: ${report.addAdd.map(file => `\`${file}\``).join(', ')}.`);
-  if ((report.notApplicable || []).length > 0) lines.push('', `${L.notApplicable}:`, ...report.notApplicable.map(item => `- ${item.commit.slice(0, 8)} \`${item.file}\` — ${item.reason}`));
-  if (report.warnings.length > 0) lines.push('', `${L.warnings}:`, ...report.warnings.map(item => `- ${item}`));
+  if ((report.notApplicable || []).length > 0) lines.push('', `${L.notApplicable}:`, ...[...new Set(report.notApplicable.map(item => `- ${item.commit.slice(0, 8)} \`${item.file}\` — ${translateReason(item.reason, language)}`))]);
+  if (report.warnings.length > 0) lines.push('', `${L.warnings}:`, ...report.warnings.map(item => `- ${translateReason(item, language)}`));
   if (report.unresolved.length > 0) lines.push('', `${L.unresolved}:`, ...report.unresolved.map(item => `- ${item}`));
   return `${lines.join('\n')}\n`;
 }

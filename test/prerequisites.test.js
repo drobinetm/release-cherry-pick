@@ -237,3 +237,46 @@ test('once the migration is taken along the column is no longer reported as miss
     fx.cleanup();
   }
 });
+
+// The base release carries only part of what the dependent task needs: stack on it and take the rest along
+test('the dependent task is stacked on the base release that covers part of what it needs and takes the rest along', () => {
+  const fx = createFixture();
+  try {
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('page', { 'resources/views/page.blade.php': PAGE, 'resources/views/other.blade.php': '<p>other</p>\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.branch('feature/PB-9-base');
+    fx.commit('untagged: the footer component', { 'resources/views/components/widgets/footer.blade.php': '<footer></footer>\n' });
+    fx.commit('[PB-9] add the card component', { 'resources/views/components/widgets/card.blade.php': COMPONENT });
+    fx.push('feature/PB-9-base');
+    fx.branch('feature/PB-1-x', 'feature/PB-9-base');
+    fx.commit('[PB-1] render both on the page', { 'resources/views/page.blade.php': '<div>\n  <p>plain</p>\n  <x-widgets.card />\n  <x-widgets.footer />\n</div>\n'.replace(/^/, '') });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    const { code, out } = runRelease(fx, ['-b', 'PB-9,PB-1'], accept, { files: true });
+    assert.equal(code, 0, out);
+    assert.match(out, /\[PB-1\] release\/PB-1-x — PROCEDE/);
+    assert.equal(fx.git('rev-list', '--count', 'release/PB-9-base..release/PB-1-x'), '1');
+    assert.ok(fx.git('ls-tree', '-r', '--name-only', 'release/PB-1-x').split('\n').includes('resources/views/components/widgets/footer.blade.php'), 'what the base release lacks is taken along');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('the base release already on origin (an earlier run): the dependent task runs alone, stacked on it', () => {
+  const fx = chainFixture();
+  try {
+    const first = runRelease(fx, ['-b', 'PB-9'], accept, { files: true });
+    assert.equal(first.code, 0, first.out);
+    fx.git('push', '-q', 'origin', 'release/PB-9-base');
+    fx.git('checkout', '-q', 'staging');
+    fx.git('branch', '-D', 'release/PB-9-base');
+    fx.git('fetch', '-q', 'origin');
+    const second = runRelease(fx, ['-b', 'PB-1'], accept, { files: true });
+    assert.equal(second.code, 0, second.out);
+    assert.match(second.out, /\[PB-1\] release\/PB-1-x — PROCEDE/);
+    assert.match(second.out, /stacking its release on release\/PB-9-base/);
+  } finally {
+    fx.cleanup();
+  }
+});

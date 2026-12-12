@@ -565,12 +565,19 @@ async function runRelease(options = {}) {
               if (dependencyMode !== 'no') {
                 const analysis = await analyzePrerequisites({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, needs: ownershipPlan.ownership.needs, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/' });
                 const wanted = [...new Set(ownershipPlan.ownership.needs.map(item => item.expected))];
+                // The release branch (of this run, or already on origin) that carries the most of what the task needs; the rest is taken along
                 const stackable = async () => {
-                  for (const released of [...releasedBranches.values()].reverse()) {
-                    const has = await Promise.all(wanted.map(file => branchHasFile(released.branch, file)));
-                    if (has.every(Boolean)) return released;
+                  const own = [...releasedBranches.values()].reverse().map(item => ({ ...item, ref: item.branch }));
+                  // release branches on origin (a file-ownership release is a NEW commit: it does not contain the original commits, so look at the files)
+                  const recent = (await git.raw(['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)', `refs/remotes/origin/${config.git.branchPrefix.release || 'release/'}`]).catch(() => '')).split('\n').map(line => line.trim().replace(/^origin\//, '')).filter(Boolean);
+                  const remote = [...new Set([...(analysis.carriers || []), ...recent])].filter(name => !own.some(item => item.branch === name)).map(name => ({ taskId: ((name.match(/[A-Z]+-[A-Z]*\d[A-Z0-9]*/i) || [name])[0]).toUpperCase(), branch: name, mrLink: null, ref: `origin/${name}` }));
+                  let best = null;
+                  for (const candidate of [...own, ...remote]) {
+                    const has = await Promise.all(wanted.map(file => branchHasFile(candidate.ref, file)));
+                    const covered = has.filter(Boolean).length;
+                    if (covered > 0 && (!best || covered > best.covered)) best = { ...candidate, covered, remaining: wanted.filter((_, index) => !has[index]) };
                   }
-                  return null;
+                  return best;
                 };
                 let foundation = await stackable();
                 if (!foundation && depth < maxDepth) {
@@ -598,6 +605,11 @@ async function runRelease(options = {}) {
                   stacked.push({ taskId: foundation.taskId, branch: foundation.branch, mrLink: foundation.mrLink });
                   base = foundation.branch;
                   prerequisitesHandled = true;
+                  if (foundation.remaining.length > 0) {
+                    logger.info(`  not on ${foundation.branch}, taken along with ${taskId}: ${foundation.remaining.slice(0, 5).join(', ')}${foundation.remaining.length > 5 ? ', ...' : ''}`);
+                    releaseStatus.addNote(taskId, `Took along ${foundation.remaining.length} file(s) the base release does not have: ${foundation.remaining.slice(0, 5).join(', ')}${foundation.remaining.length > 5 ? ', ...' : ''}`);
+                    includeFiles = foundation.remaining;
+                  }
                   continue;
                 }
               }

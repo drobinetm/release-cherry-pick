@@ -102,3 +102,12 @@ test('--title needs TASK-ID=text', () => {
     fx.cleanup();
   }
 });
+
+test('in Spanish the tool\'s own reasons are translated and repeated lines are listed once', () => {
+  const report = { owned: 1, shared: [], leftOut: 3, leftByReason: { 'not referenced by the task': 2, 'belongs to another task': 1 }, wiring: [], addAdd: [], notApplicable: [{ commit: 'abcdef123', file: 'config/app.php', reason: 'the place the hunk edits is not in the file' }, { commit: 'abcdef123', file: 'config/app.php', reason: 'the place the hunk edits is not in the file' }], warnings: ['a.php: abc12345 does not apply cleanly onto the task version of the file; skipped'], unresolved: [] };
+  const es = buildOwnershipSection(report, 'es');
+  assert.match(es, /2 no referenciado por la tarea; 1 pertenece a otra tarea/);
+  assert.equal((es.match(/el lugar que edita el hunk no está en el archivo/g) || []).length, 1);
+  assert.match(es, /no se aplica limpiamente sobre la versión de la tarea; omitido/);
+  assert.match(buildOwnershipSection(report, 'en'), /2 not referenced by the task/);
+});

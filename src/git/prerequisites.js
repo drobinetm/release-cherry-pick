@@ -58,10 +58,12 @@ async function analyzePrerequisites({ git = defaultGit, sourceRef, stagingBranch
 
   const branches = [];
   const releases = [];
+  const carriers = [];
   for (const [branch, covered] of containing) {
     if (LONG_LIVED.test(branch) || branch === stagingBranch || `origin/${branch}` === sourceRef || branch === sourceRef) continue;
     const coversAll = covered === hashes.length;
     if (branch.startsWith(releasePrefix)) {
+      carriers.push(branch);
       if (coversAll) releases.push(branch);
       continue;
     }
@@ -82,7 +84,9 @@ async function analyzePrerequisites({ git = defaultGit, sourceRef, stagingBranch
     // equivalent foundations: the covering branches whose size is within 5% of the smallest (siblings built on the same base tie)
     // oldest tip first: a foundation exists before the work built on top of it
     closest: branches.filter(item => item.coversAll && item.unreleased <= Math.ceil(((branches.find(other => other.coversAll) || {}).unreleased || 0) * 1.05)).sort((a, b) => a.tipTime - b.tipTime).map(item => item.branch),
-    releases: releases.sort()
+    releases: releases.sort(),
+    // remote release branches that carry at least one of the needed files (a base to stack on)
+    carriers: carriers.sort()
   };
 }
 
