@@ -158,8 +158,9 @@ function referencesInText(filePath, text, fileContent, psr4) {
 //   leftOut    [{ file, reason, commits }]
 //   skipped    hunks already on the base by content: [{ file, commit, why }]
 //   unresolved things the task needs that nothing provides: [{ kind, name, file }]
+//   needs      things the task's SHARED hunks reference that the base lacks and other commits of the branch add: [{ kind, name, file, expected, adders }] — prerequisites, not taken unless `includeFiles` lists the providing files
 //   providers  Map hash -> { subject, files: Set } commits that provide the shared hunks (traceability)
-async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, taskId, seeds = [], maxDepth = 8 }) {
+async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, taskId, seeds = [], maxDepth = 8, includeFiles = [] }) {
   const baseRef = `origin/${stagingBranch}`;
   const range = await loadRange(git, sourceRef, stagingBranch);
   const equivalent = await equivalentOnBase(git, sourceRef, stagingBranch);
@@ -238,6 +239,11 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
   for (const [file, commits] of addedBy) {
     const tagged = commits.find(commit => seedHashes.has(commit.hash));
     if (tagged && !never(file)) owned.set(file, { reason: 'added by a tagged commit', detail: `${tagged.hash.slice(0, 8)} ${tagged.subject}` });
+  }
+
+  // Files the person chose to take along although only other work adds them (see prerequisites.js)
+  for (const file of includeFiles) {
+    if (tipFiles.has(file) && !baseFiles.has(file) && !never(file) && !owned.has(file)) owned.set(file, { reason: 'prerequisite included at your request', detail: (addedBy.get(file) || []).map(commit => commit.hash.slice(0, 8)).join(', ') });
   }
 
   const shared = new Map();
@@ -440,6 +446,20 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
     if (!changed) break;
   }
 
+  // NEEDS: what the task's brought hunks reference that neither the base nor the owned files provide but other commits of the
+  // branch add (a class a constructor now asks for, a component a view renders). The hunks cannot work without them.
+  const needs = [];
+  const ownedAtEnd = pathIndex([...owned.keys()]);
+  for (const [file, item] of shared) {
+    const text = item.hunks.map(entry => added(entry.hunk).join('\n')).join('\n');
+    for (const ref of referencesOf(file, text, psr4)) {
+      if (ref.satisfiedBy(baseIndex) || ref.satisfiedBy(ownedAtEnd)) continue;
+      const provider = newAtTip.find(candidate => !never(candidate) && ref.satisfiedBy(pathIndex([candidate])));
+      if (!provider || needs.some(need => need.expected === provider && need.file === file)) continue;
+      needs.push({ kind: ref.kind, name: ref.name, file, expected: provider, adders: (addedBy.get(provider) || []).map(commit => commit.hash) });
+    }
+  }
+
   // ADD/ADD: files the base and the branch each introduced on their own (absent at the branch point): there is no
   // usable BASE for them, so they can only be merged 2-way
   const branchPoint = (await git.raw(['merge-base', sourceRef, baseRef])).trim();
@@ -464,7 +484,7 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
   }).sort((a, b) => a.file.localeCompare(b.file));
 
   return {
-    owned, shared, leftOut, skipped, unresolved, warnings, providers, tipFiles, baseFiles, range: usable.length, addAdd,
+    owned, shared, leftOut, skipped, unresolved, needs, warnings, providers, tipFiles, baseFiles, range: usable.length, addAdd,
     // history position of each usable commit (hunks are applied in this order), and the task's version of a file
     order: new Map(usable.map((commit, index) => [commit.hash, index])),
     stateContent

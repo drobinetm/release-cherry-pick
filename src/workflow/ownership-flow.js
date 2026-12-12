@@ -7,8 +7,8 @@ const { computeOwnership } = require('../git/ownership');
 // Shows what the file-ownership strategy would release for a task and asks once for confirmation.
 // `mode` is 'yes' (--with-dependencies: take it without asking), 'no' (--no-dependencies: decline) or 'ask'.
 // Returns { ownership, accepted }.
-async function planOwnership({ git, sourceRef, stagingBranch, taskId, seeds, maxDepth = 8, mode = 'ask', ask = true }) {
-  const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: seeds.map(seed => ({ hash: seed.hash, message: seed.message || seed.subject })), maxDepth });
+async function planOwnership({ git, sourceRef, stagingBranch, taskId, seeds, maxDepth = 8, mode = 'ask', ask = true, includeFiles = [] }) {
+  const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: seeds.map(seed => ({ hash: seed.hash, message: seed.message || seed.subject })), maxDepth, includeFiles });
   if (!ask) return { ownership, accepted: true };
 
   const sharedHunks = [...ownership.shared.values()].reduce((sum, item) => sum + item.hunks.length, 0);
@@ -38,6 +38,7 @@ async function planOwnership({ git, sourceRef, stagingBranch, taskId, seeds, max
   logger.info(`  left out: ${Object.entries(leftByReason).map(([reason, count]) => `${count} ${reason}`).join('; ')}`);
   for (const item of ownership.warnings.slice(0, 5)) logger.warn(`  ${item.file}: ${item.commit.slice(0, 8)} ${item.reason}`);
   for (const item of ownership.unresolved.slice(0, 5)) logger.warn(`  unresolved ${item.kind} ${item.name} (needed by ${item.file})`);
+  for (const item of (ownership.needs || []).slice(0, 5)) logger.warn(`  needs ${item.kind} ${item.name} (referenced by the task's hunks in ${item.file}; only other commits add it)`);
 
   if (mode === 'yes') return { ownership, accepted: true };
   if (mode === 'no') return { ownership, accepted: false };

@@ -138,6 +138,7 @@ Values: `confirm` → `true`/`false`; `list` → one of the choice values; `chec
 | `includeNeededCommits@TASK` | confirm, false | a missing prerequisite was found in the source history |
 | `releaseDependencies@TASK`, `untaggedCommits@TASK` | confirm false, checkbox | the task depends on other unreleased tasks |
 | `acceptOwnership@TASK` | confirm, **true** | strategy files (default): the owned and shared files of the task |
+| `prerequisites@TASK` | list: `stop` (default), `include`, `ignore` | the task's hunks reference code the base lacks and only other commits of the branch add (a class, a Blade component or view, a config file): `stop` = the task is BLOCKED and nothing is created (release the prerequisite first), `include` = take the files that provide it along, `ignore` = go on, the release is marked INCOMPLETE |
 | `acceptTreeDifferences@TASK` | confirm, false | the release differs from the source tip in unexplained files |
 | `useSnapshot@TASK` | confirm, false | a commit series failed and the final-state snapshot is offered |
 | `aiDecisionAll` (and `aiDecision:<file>`, `humanAnswer:<file>`) | list: `decide` (default), `each`, `answer`, `leave`, `abort` | the agent answered `needs_human` for some files and neither `--ai-decide` nor `--no-ai-decide` was given |
@@ -153,7 +154,7 @@ GitLab credentials are never asked in a non-interactive run: use `GITLAB_TOKEN` 
 `release --plan` stops after the commits (and the closure, or the file ownership) are known. It creates **nothing**: no branch, commit, file, run directory or push (the only write is the usual `git fetch` of the remote-tracking refs). It prints a human summary and then the plan JSON (with `--json`: a single `plan` event on stdout, the summary on stderr). Schema `release-cherry-pick.plan/v1`:
 
 - `strategy` (`files` or `commits`), `ai.mode` (`host`, `provider`, `none`);
-- per task: `status` (`ready`, `no-branch`, `no-commits`, `skipped`), `sourceRef`, `releaseBranch`, `baseBranch`, `existingRelease`, `commits`, `ownership` (`owned`, `shared` with hunks and commits, `addAdd`, `leftOut`, `unresolved`, `warnings`) or `closure`, and `expectedConflicts`: the files that will need a merge (changed on both sides, hunks that do not apply onto the branch point, add/add), computed by a read-only merge;
+- per task: `status` (`ready`, `no-branch`, `no-commits`, `skipped`), `sourceRef`, `releaseBranch`, `baseBranch`, `existingRelease`, `commits`, `ownership` (`owned`, `shared` with hunks and commits, `addAdd`, `leftOut`, `unresolved`, `warnings`) or `closure`, and `prerequisites` (what the task needs that only other work adds: who introduced it, the branches that carry it — the closest foundation first —, a release that already carries it, and what to release first; `null` when nothing is missing) and `expectedConflicts`: the files that will need a merge (changed on both sides, hunks that do not apply onto the branch point, add/add), computed by a read-only merge;
 - `checks`: parity and schema checks need the release branch, so they are `"after-apply"` in a plan;
 - `questions`: every prompt the real run will ask, with its `key`, `type`, `message`, `default` and `choices`;
 - `answersTemplate`: `{ key: default }` for all of them. Edit it with the user's choices and pass it back with `--answers`.

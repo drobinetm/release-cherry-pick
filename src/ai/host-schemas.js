@@ -136,6 +136,7 @@ const PLAN_SCHEMA = {
           existingRelease: { type: ['object', 'null'] },
           commits: { type: 'array', items: { type: 'object', properties: { hash: { type: 'string' }, subject: { type: 'string' } } } },
           strategy: { enum: ['files', 'commits'] },
+          prerequisites: { type: ['object', 'null'], description: 'Code the task\'s hunks need that only other commits add: needs (kind, name, file, expected, introducedBy, taskId), tasks, untagged, branches (the closest foundations first), closest, releases (a release that already carries it) and a human summary. When present the real run stops (prompt prerequisites, default stop) unless told otherwise.' },
           ownership: { type: ['object', 'null'], description: 'Strategy files: owned (file, reason), shared (file, hunks, commits), addAdd, leftOut (total, byReason), unresolved, warnings.' },
           closure: { type: ['object', 'null'], description: 'Strategy commits: selected, byReason, alreadyOnBase, hubs.' },
           expectedConflicts: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, kind: { type: 'string' }, why: { type: 'string' } } } },

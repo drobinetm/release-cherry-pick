@@ -107,6 +107,13 @@
               "commits"
             ]
           },
+          "prerequisites": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Code the task's hunks need that only other commits add: needs (kind, name, file, expected, introducedBy, taskId), tasks, untagged, branches (the closest foundations first), closest, releases (a release that already carries it) and a human summary. When present the real run stops (prompt prerequisites, default stop) unless told otherwise."
+          },
           "ownership": {
             "type": [
               "object",

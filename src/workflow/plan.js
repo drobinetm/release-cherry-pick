@@ -4,6 +4,7 @@ const { readBlob } = require('../git/conflict-context');
 const { applyHunk } = require('../git/hunks');
 const { merge3 } = require('../git/snapshot');
 const { computeOwnership } = require('../git/ownership');
+const { analyzePrerequisites, describePrerequisites } = require('../git/prerequisites');
 const { PLAN_SCHEMA_ID } = require('../ai/host-schemas');
 
 // --plan: everything that can be known WITHOUT creating anything (no branch, no commit, no file written): the commits chosen, the
@@ -90,6 +91,7 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
     commits: (commits || []).map(commit => ({ hash: commit.hash, subject: commit.message || commit.subject || '' })),
     strategy,
     ownership: null,
+    prerequisites: null,
     closure: null,
     expectedConflicts: [],
     checks: { parity: 'after-apply', schema: 'after-apply' }
@@ -101,6 +103,8 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
   if (strategy === 'files') {
     const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: commits.map(commit => ({ hash: commit.hash, message: commit.message || commit.subject })) });
     plan.ownership = summarizeOwnership(ownership);
+    const prerequisites = await analyzePrerequisites({ git, sourceRef, stagingBranch, taskId, needs: ownership.needs, releasePrefix: (config && config.git && config.git.branchPrefix && config.git.branchPrefix.release) || 'release/' });
+    plan.prerequisites = prerequisites ? { ...prerequisites, summary: describePrerequisites(prerequisites, taskId) } : null;
     plan.expectedConflicts = await predictConflicts({ git, cwd, sourceRef, stagingBranch, ownership });
   } else if (closure) {
     const counts = {};
@@ -116,6 +120,7 @@ function plannedQuestions(tasks, { strategy, hostOrAi }) {
   const questions = [];
   for (const task of tasks) {
     if (task.status !== 'ready') continue;
+    if (task.prerequisites) questions.push({ name: 'prerequisites', task: task.task, type: 'list', message: `${task.task} needs code that only other work adds: stop and release the prerequisite first, take the providing files along, or continue incomplete`, default: 'stop', choices: ['stop', 'include', 'ignore'].map(value => ({ value, label: value })), key: `prerequisites@${task.task}` });
     if (strategy === 'files') questions.push({ name: 'acceptOwnership', task: task.task, type: 'confirm', message: `Release these ${task.ownership.owned.total} owned and ${task.ownership.shared.total} shared file(s) of ${task.task}?`, default: true, choices: [], key: `acceptOwnership@${task.task}` });
     if (task.expectedConflicts.length > 0 && hostOrAi) {
       questions.push({ name: 'aiDecisionAll', task: task.task, type: 'list', message: `${task.expectedConflicts.length} file(s) are expected to need a decision the AI may not take on its own (only asked if it answers needs_human)`, default: 'decide', choices: ['decide', 'each', 'answer', 'leave', 'abort'].map(value => ({ value, label: value })), key: 'aiDecisionAll' });
@@ -147,6 +152,10 @@ function formatPlan(plan) {
       lines.push(`  ownership: ${task.ownership.owned.total} owned, ${task.ownership.shared.total} shared (only the task's hunks), ${task.ownership.leftOut.total} left out`);
       if (task.ownership.addAdd.length > 0) lines.push(`  add/add (introduced on both sides): ${task.ownership.addAdd.join(', ')}`);
       for (const item of task.ownership.unresolved) lines.push(`  unresolved: ${item}`);
+    }
+    if (task.prerequisites) {
+      lines.push('  PREREQUISITES MISSING:');
+      for (const line of task.prerequisites.summary.split('\n')) lines.push(`    ${line}`);
     }
     if (task.closure) lines.push(`  closure: ${task.closure.selected} commit(s) ${JSON.stringify(task.closure.byReason)}`);
     if (task.expectedConflicts.length > 0) {

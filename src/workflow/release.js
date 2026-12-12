@@ -31,7 +31,7 @@ const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
-const { createDecisionHandlers } = require('./ai-decision-flow');
+const { resolvePrerequisites } = require('./prerequisites-flow');const { createDecisionHandlers } = require('./ai-decision-flow');
 const answers = require('../utils/answers');
 const events = require('../utils/events');
 const { buildTaskPlan, plannedQuestions, answersTemplate, formatPlan } = require('./plan');
@@ -482,6 +482,8 @@ async function runRelease(options = {}) {
         let snapshotTried = strategy === 'files';
         let ownershipPlan = null;
         let ownershipAsked = false;
+        let includeFiles = [];
+        let prerequisitesHandled = false;
         // In 'ask' mode it is only offered when a plain text conflict doesn't explain the failure:
         // a renamed/deleted file, or prerequisites that don't exist on the base. --snapshot always tries.
         const maybeSnapshot = async (why, plausible) => {
@@ -542,12 +544,30 @@ async function runRelease(options = {}) {
           if (strategy === 'files' && commits && commits.length > 0) {
             ownershipPlan = await planOwnership({
               git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, seeds: commits,
-              mode: ownershipAsked ? 'yes' : closureMode, ask: true
+              mode: ownershipAsked ? 'yes' : closureMode, ask: true, includeFiles
             });
             ownershipAsked = true;
             if (!ownershipPlan.accepted) {
               releaseStatus.markNoProcede(taskId, expectedBranch, ['The file list was declined']);
               return outcome('NO PROCEDE', expectedBranch);
+            }
+            // What the task's hunks reference but only other work adds: decided before anything is created
+            if (!prerequisitesHandled && ownershipPlan.ownership.needs && ownershipPlan.ownership.needs.length > 0) {
+              const prerequisite = await resolvePrerequisites({
+                ownership: ownershipPlan.ownership, git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
+                mode: dependencyMode, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/', releaseStatus
+              });
+              prerequisitesHandled = true;
+              if (prerequisite.kind === 'stop') {
+                const first = (prerequisite.analysis.closest && prerequisite.analysis.branches.find(item => item.branch === prerequisite.analysis.closest[0])) || prerequisite.analysis.branches[0];
+                const target = prerequisite.analysis.releases[0] || (first && first.branch);
+                releaseStatus.markBlocked(taskId, expectedBranch, target ? [{ taskId: (first && first.taskId) || target, branch: target }] : [], prerequisite.reason);
+                return outcome('BLOCKED', expectedBranch);
+              }
+              if (prerequisite.kind === 'include') {
+                includeFiles = prerequisite.files;
+                continue;
+              }
             }
           }
           if (signal.interrupted) return outcome('INTERRUPTED');
