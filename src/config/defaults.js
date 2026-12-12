@@ -55,6 +55,8 @@ const defaultConfig = {
     // Do everything locally but never push nor open a merge request (also --dry-run)
     dryRun: false,
     mrTitleFormat: '[{taskId}] {description}',
+    // Language of the MR description sections: "en" (default) or "es"
+    mrLanguage: 'en',
     // GitLab usernames, picked from the real project members in the setup wizard
     defaultReviewers: [],
     defaultAssignees: [],

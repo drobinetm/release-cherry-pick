@@ -99,7 +99,7 @@ test('the MR says the snapshot strategy was used', () => {
   const text = buildSnapshotSection({ files: 4, wiring: ['routes/web.php'] });
   assert.match(text, /### Snapshot strategy/);
   assert.match(text, /final state of 4 file\(s\)/);
-  assert.match(text, /shared files merged by the AI: `routes\/web\.php`/);
+  assert.match(text, /shared files merged: `routes\/web\.php`/);
 });
 
 test('release: --snapshot applies the final state when the series fails, and says so', () => {

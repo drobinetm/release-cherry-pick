@@ -3,7 +3,7 @@
 const logger = require('../utils/logger');
 const { resolveAiSettings, completeText, generateWithAnthropic, generateWithGoogle } = require('../ai/client');
 
-const DEFAULT_LANGUAGE = 'es';
+const DEFAULT_LANGUAGE = 'en';
 
 // "es" -> "Spanish", "pt-BR" -> "Portuguese (Brazil)"; anything Intl can't resolve is used as typed
 // (e.g. "Spanish", "español"), so ai.language accepts a language code or a plain name.
@@ -31,7 +31,7 @@ Write all the content in ${lang}, regardless of the language of the task descrip
 Return ONLY JSON, with no markdown fences, exactly like this: {"title": "...", "description": "..."}`;
 }
 
-async function generateMRTitleAndDescription(config, taskId, description, commits = []) {
+async function generateMRTitleAndDescription(config, taskId, description, commits = [], language = DEFAULT_LANGUAGE) {
   if (!config.ai || !config.ai.enabled) {
     return null;
   }
@@ -43,7 +43,7 @@ async function generateMRTitleAndDescription(config, taskId, description, commit
   }
 
   const commitLines = commits.map((c) => `- ${c.hash}: ${c.message}`).join('\n') || '(no commit messages available)';
-  const prompt = buildPrompt(taskId, description, commitLines, config.ai.language);
+  const prompt = buildPrompt(taskId, description, commitLines, language);
 
   try {
     const rawText = await completeText(settings, prompt);

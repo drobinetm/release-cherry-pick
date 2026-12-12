@@ -20,6 +20,7 @@ Everything in this document is also enforced by the code and the schemas in `sch
 | `--host-wait <seconds>` | How long to wait for each response (default 900). On timeout the run stops with **exit code 75**. |
 | `--host-agent <name>` | The agent's name, shown in the MR and the summary ("decided by the invoking agent (name)"). |
 | `--resume <runId>` | Start again the release of an earlier host run, reusing the requests already answered (see below). A **new** run (without `--resume`) in an old directory starts its own `run.json` and answers copy instead of continuing the old one. A run id, or the path of a run directory. |
+| `--title <task=text>` | The task's title for the MR (repeatable), e.g. `--title "PB-1=Centralize reminders"`. Without it the title comes from the branch name. |
 | `--push` | Allow pushing the release branch and opening the MR. **Without it host mode never pushes nor opens an MR** (it logs "would push"). The MR is a Draft whenever the AI decided anything. |
 | `--answers <file.json>` | Answer every prompt of the flow from a file (below). |
 | `--yes` | Take the default of every prompt without an answer. Only with `--dry-run` or `--accept-defaults`. |

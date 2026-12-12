@@ -292,15 +292,18 @@ test('answer shape: what the tool asks again for, and what it leaves to the acce
   assert.equal(validateHostAnswer('```json\n' + answers.resolved('a', 'x\n') + '\n```'), null);
 });
 
-test('the report says the invoking agent decided, with its assumptions and evidence', () => {
+test('the report lists what was decided, with its assumptions and evidence, without naming the agent', () => {
   const report = { confidence: 'medium', assumptions: [{ what: 'w', why: 'y', risk: 'low' }], verify: ['v'], evidence: [{ tool: 'git log -S', args: 'x', finding: 'f' }] };
   const entry = { commit: 'ownership', message: 'files of PB-1', by: 'the invoking agent (claude-code)', files: [{ path: 'a.conf', action: 'write', decisive: true, report }] };
-  assert.match(buildAiReportSection([entry]), /Conflicts in this release were decided by the invoking agent \(claude-code\) and must be reviewed by a person\./);
+  // the description never says who or what decided
+  assert.match(buildAiReportSection([entry]), /Some conflicts in this release were resolved automatically and must be reviewed by a person\./);
+  assert.doesNotMatch(buildAiReportSection([entry]), /agent|claude/i);
   const decided = buildAiDecidedSection([entry]);
-  assert.match(decided, /Decided by the invoking agent \(claude-code\): a person delegated these decisions/);
+  assert.match(decided, /These files could not be settled mechanically/);
+  assert.doesNotMatch(decided, /agent|claude/i);
   assert.match(decided, /assumption: w — y \(risk: low\)/);
   assert.match(decided, /evidence: git log -S x — f/);
-  assert.match(buildAiReportSection([{ ...entry, by: undefined }]), /resolved by an AI model/);
+  assert.equal(buildAiReportSection([{ ...entry, by: undefined }]), buildAiReportSection([entry]), 'the same text whoever decided');
 });
 
 test('channel: a retry response left by an earlier run is never taken for the answer to a new retry request', async () => {

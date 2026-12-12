@@ -1,5 +1,7 @@
 'use strict';
 
+const { words } = require('../gitlab/mr-text');
+
 const AI_LABEL = 'ai-resolved';
 const AI_DECIDED_LABEL = 'ai-decided';
 
@@ -18,33 +20,31 @@ function listKeptOursFiles(aiResolved = []) {
   return [...new Set(aiResolved.flatMap(entry => entry.files.filter(file => file.action === 'kept_ours').map(file => file.path)))];
 }
 
-// "AI conflict resolution" section for the MR description and release-summary.md: per commit and
-// file, what the model decided and why (its own words, as data), so a reviewer knows where to look.
-// `heading` is the markdown heading level used for the section title.
-function buildAiReportSection(aiResolved = [], heading = '###') {
+// "Conflict resolution" section for the MR description and release-summary.md: per commit and file, what was decided and why, so a
+// reviewer knows where to look. It never names the model, the agent or the provider. `heading` is the markdown heading level.
+function buildAiReportSection(aiResolved = [], heading = '###', language = 'en') {
   if (!touchedByAi(aiResolved) && listKeptOursFiles(aiResolved).length === 0) {
     return '';
   }
 
-  const by = (aiResolved.find(entry => entry.by) || {}).by;
-  const lines = [`${heading} AI conflict resolution`, '', by ? `Conflicts in this release were decided by ${by} and must be reviewed by a person.` : 'Conflicts in this release were resolved by an AI model and must be reviewed by a person.', ''];
+  const w = words(language);
+  const lines = [`${heading} ${w.conflicts}`, '', w.conflictsIntro, ''];
   for (const entry of aiResolved) {
     lines.push(`- Commit \`${entry.commit.slice(0, 9)}\` ${entry.message}`);
     for (const file of entry.files) {
       if (file.action === 'kept_ours') {
-        lines.push(`  - \`${file.path}\`: lock/generated file, the release branch's version was kept (regenerate it if needed)`);
+        lines.push(`  - \`${file.path}\`: ${w.lockKept}`);
         continue;
       }
       const report = file.report || {};
-      lines.push(`  - \`${file.path}\` (${file.action === 'drop' ? 'dropped' : 'written'}, confidence: ${report.confidence || 'n/a'})`);
+      lines.push(`  - \`${file.path}\` (${file.action === 'drop' ? w.dropped : w.written}, ${w.confidence}: ${report.confidence || 'n/a'})`);
       for (const hunk of report.hunks || []) {
         lines.push(`    - hunk ${hunk.index}: ${hunk.decision}${hunk.reason ? ` — ${hunk.reason}` : ''}`);
       }
-      for (const item of report.evidence || []) lines.push(`    - evidence: ${item.tool} ${item.args} — ${item.finding}`);
-      if ((file.report.toolCalls || []).length > 0) lines.push(`    - ${file.report.toolCalls.length} read-only tool call(s) ran for the AI (${[...new Set(file.report.toolCalls.map(call => call.tool))].join(', ')})`);
-      if (report.keptFromOurs) lines.push(`    - kept from the release branch: ${report.keptFromOurs}`);
-      if (report.carriedFromCommit) lines.push(`    - carried from the commit: ${report.carriedFromCommit}`);
-      if (report.ignoredFromTheirs && report.ignoredFromTheirs.toLowerCase() !== 'none') lines.push(`    - ignored from the commit's version: ${report.ignoredFromTheirs}`);
+      for (const item of report.evidence || []) lines.push(`    - ${w.evidence}: ${item.tool} ${item.args} — ${item.finding}`);
+      if (report.keptFromOurs) lines.push(`    - ${w.keptStaging}: ${report.keptFromOurs}`);
+      if (report.carriedFromCommit) lines.push(`    - ${w.carried}: ${report.carriedFromCommit}`);
+      if (report.ignoredFromTheirs && report.ignoredFromTheirs.toLowerCase() !== 'none') lines.push(`    - ${w.ignored}: ${report.ignoredFromTheirs}`);
     }
   }
   return `${lines.join('\n')}\n`;
@@ -54,18 +54,18 @@ function buildAiReportSection(aiResolved = [], heading = '###') {
 const decidedFiles = (aiResolved = []) => aiResolved.flatMap(entry => entry.files.filter(file => file.decisive && isAiFile(file)));
 const hasDecided = (aiResolved = []) => decidedFiles(aiResolved).length > 0;
 
-// "AI decided" section: per file, the confidence, the judgement calls (assumptions) and what a reviewer must verify
-function buildAiDecidedSection(aiResolved = [], heading = '###') {
+// "Decisions to review" section: per file, the confidence, the judgement calls (assumptions) and what a reviewer must verify
+function buildAiDecidedSection(aiResolved = [], heading = '###', language = 'en') {
   const files = decidedFiles(aiResolved);
   if (files.length === 0) return '';
-  const by = (aiResolved.find(entry => entry.by) || {}).by;
-  const lines = [`${heading} AI decided`, '', by ? `Decided by ${by}: a person delegated these decisions. Review every one of them before merging.` : 'The AI could not settle these files on its own; a person delegated the decision. Review every one of them before merging.', ''];
+  const w = words(language);
+  const lines = [`${heading} ${w.decided}`, '', w.decidedIntro, ''];
   for (const file of files) {
     const report = file.report || {};
-    lines.push(`- \`${file.path}\` (confidence: ${report.confidence || 'n/a'})`);
-    for (const item of report.assumptions || []) lines.push(`  - assumption: ${item.what} — ${item.why} (risk: ${item.risk})`);
-    for (const item of report.verify || []) lines.push(`  - verify: ${item}`);
-    for (const item of report.evidence || []) lines.push(`  - evidence: ${item.tool} ${item.args} — ${item.finding}`);
+    lines.push(`- \`${file.path}\` (${w.confidence}: ${report.confidence || 'n/a'})`);
+    for (const item of report.assumptions || []) lines.push(`  - ${w.assumption}: ${item.what} — ${item.why} (${w.risk}: ${item.risk})`);
+    for (const item of report.verify || []) lines.push(`  - ${w.verify}: ${item}`);
+    for (const item of report.evidence || []) lines.push(`  - ${w.evidence}: ${item.tool} ${item.args} — ${item.finding}`);
   }
   return `${lines.join('\n')}\n`;
 }

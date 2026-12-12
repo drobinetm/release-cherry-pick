@@ -70,6 +70,7 @@ function validateConfig(config, source = 'configuration') {
     expect(release.autoCreateMR, 'release.autoCreateMR', isBoolean, 'true or false');
     expect(release.dryRun, 'release.dryRun', isBoolean, 'true or false');
     expect(release.mrTitleFormat, 'release.mrTitleFormat', isNonEmptyString, 'a non-empty string');
+    expect(release.mrLanguage, 'release.mrLanguage', value => value === 'en' || value === 'es', '"en" or "es"');
     expect(release.mrSquash, 'release.mrSquash', isBoolean, 'true or false');
     expect(release.mrRemoveSourceBranch, 'release.mrRemoveSourceBranch', isBoolean, 'true or false');
     expect(release.verifyCommands, 'release.verifyCommands', isStringArray, 'a list of commands, e.g. ["php -l {file}"]');

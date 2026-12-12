@@ -34,6 +34,6 @@ test('the MR section names the owned files, the shared hunks, what was left out 
   assert.match(text, /12 owned file\(s\)/);
   assert.match(text, /`routes\/web\.php` — 1 hunk\(s\) from abc12345/);
   assert.match(text, /38 not referenced by the task/);
-  assert.match(text, /Merged by the AI.*routes\/web\.php/);
+  assert.match(text, /Merged because both sides changed them.*routes\/web\.php/);
   assert.equal(buildOwnershipSection(null), '');
 });

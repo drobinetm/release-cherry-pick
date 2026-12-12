@@ -497,6 +497,8 @@ function buildOwnershipReport(ownership, applied) {
     leftOut: ownership.leftOut.length,
     leftByReason,
     wiring: applied.wiring,
+    areas: Object.entries([...ownership.owned.keys()].filter(file => !file.startsWith('database/')).reduce((acc, file) => { const folder = file.split('/').slice(0, file.startsWith('packages/') ? 4 : 3).join('/').replace(/\.[a-z]+$/i, ''); acc[folder] = (acc[folder] || 0) + 1; return acc; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([folder, count]) => ({ folder, count })),
+    database: [...ownership.owned.keys()].filter(file => file.startsWith('database/')).sort(),
     pending: (applied.pending || []).map(item => item.file),
     addAdd: [...(ownership.addAdd || [])],
     notApplicable: applied.notApplicable || [],

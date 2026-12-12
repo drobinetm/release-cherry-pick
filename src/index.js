@@ -25,6 +25,12 @@ program
     (value, previous) => previous.concat([value]),
     []
   )
+  .option(
+    '--title <task=text>',
+    'The title of a task for the MR, e.g. "PB-123=Centralize reminders" (repeatable); without it the title comes from the branch name',
+    (value, previous) => previous.concat([value]),
+    []
+  )
   .option('--with-dependencies', 'When a task conflicts because it builds on other unreleased work, release those dependencies first without asking (untagged commits are never included automatically)')
   .option('--no-dependencies', 'When a task conflicts because it builds on other unreleased work, do not release the dependencies: report the task as BLOCKED')
   .option('--max-dependency-depth <n>', 'How many levels of dependencies to follow (default: release.dependencyMaxDepth, 3)')

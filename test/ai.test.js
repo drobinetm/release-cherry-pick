@@ -6,16 +6,16 @@ const { buildPrompt, languageName, generateWithGoogle } = require('../src/gitlab
 const { needsAiConsent, ensureAiConsent, ALLOW, DISABLE } = require('../src/config/ai-consent');
 const { resolveApiKey, GENERIC_API_KEY_ENV } = require('../src/config/ai-providers');
 
-test('buildPrompt writes in Spanish by default and in the configured language otherwise', () => {
-  assert.match(buildPrompt('PB-1', 'desc', '- abc: msg'), /in Spanish/);
-  assert.match(buildPrompt('PB-1', 'desc', '- abc: msg', 'en'), /in English/);
+test('buildPrompt writes in English by default and in the configured language otherwise', () => {
+  assert.match(buildPrompt('PB-1', 'desc', '- abc: msg'), /in English/);
+  assert.match(buildPrompt('PB-1', 'desc', '- abc: msg', 'es'), /in Spanish/);
   assert.match(buildPrompt('PB-1', 'desc', '- abc: msg', 'Klingon'), /in klingon/i);
   assert.match(buildPrompt('PB-1', 'desc', '- abc: msg'), /starting with "\[PB-1\] "/);
 });
 
 test('languageName resolves codes and passes plain names through', () => {
   assert.equal(languageName('es'), 'Spanish');
-  assert.equal(languageName(''), 'Spanish');
+  assert.equal(languageName(''), 'English');
   assert.equal(languageName('Français'), 'Français');
 });
 

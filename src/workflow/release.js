@@ -31,7 +31,8 @@ const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
-const { resolvePrerequisites } = require('./prerequisites-flow');const { createDecisionHandlers } = require('./ai-decision-flow');
+const { resolvePrerequisites } = require('./prerequisites-flow');
+const { analyzePrerequisites } = require('../git/prerequisites');const { createDecisionHandlers } = require('./ai-decision-flow');
 const answers = require('../utils/answers');
 const events = require('../utils/events');
 const { buildTaskPlan, plannedQuestions, answersTemplate, formatPlan } = require('./plan');
@@ -89,6 +90,8 @@ async function runRelease(options = {}) {
     : null;
   // --commits PB-123=abc1234,... : extra commits to cherry-pick per task (malformed values fail here)
   const commitsByTask = parseCommitSpecs(options.commits);
+  // --title PB-123=text : the task's title for the MR
+  const titlesByTask = parseTitleSpecs(options.title);
   // -b "PB-123[abc1234,def5678],PB-124": task IDs / branch names, each with optional extra commits
   const branchEntries = options.branches && !options.file ? parseBranchEntries(options.branches) : null;
 
@@ -301,17 +304,22 @@ async function runRelease(options = {}) {
   // Decide which ref each branch is released from: the local branch or origin's copy
   await attachSourceRefs(branches, catalog, sourceMode);
   attachExtraHashes(branches, commitsByTask);
+  attachTitles(branches, titlesByTask);
 
   // Branch info for a task found as a dependency of another one (same lookup as the requested ones)
   const buildBranchInfoForTask = async (taskId) => {
     const [info] = await resolveTasksToBranches([{ taskId }], config.git.branchPrefix, branchNames, sourceMode, compareBranches);
     await attachSourceRefs([info], catalog, sourceMode);
     attachExtraHashes([info], commitsByTask);
+    attachTitles([info], titlesByTask);
     return info;
   };
 
   // Process each branch
   const releaseStatus = new ReleaseStatus();
+  // Release branches this run produced, by task: a dependent task is stacked on them (its MR targets the base's release branch)
+  const releasedBranches = new Map();
+  const branchHasFile = (branch, file) => git.raw(['cat-file', '-e', `${branch}:${file}`]).then(() => true, () => false);
   let projectMembers = null;
   // Release branches created in this run that ended up with nothing worth keeping (conflict,
   // skipped, error): they were never pushed and equal staging, so they're deleted at the end
@@ -553,6 +561,46 @@ async function runRelease(options = {}) {
             }
             // What the task's hunks reference but only other work adds: decided before anything is created
             if (!prerequisitesHandled && ownershipPlan.ownership.needs && ownershipPlan.ownership.needs.length > 0) {
+              // The prerequisite is another task of this run: release it first (dependencies come first) and stack this one on its release branch
+              if (dependencyMode !== 'no') {
+                const analysis = await analyzePrerequisites({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, needs: ownershipPlan.ownership.needs, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/' });
+                const wanted = [...new Set(ownershipPlan.ownership.needs.map(item => item.expected))];
+                const stackable = async () => {
+                  for (const released of [...releasedBranches.values()].reverse()) {
+                    const has = await Promise.all(wanted.map(file => branchHasFile(released.branch, file)));
+                    if (has.every(Boolean)) return released;
+                  }
+                  return null;
+                };
+                let foundation = await stackable();
+                if (!foundation && depth < maxDepth) {
+                  const requested = (analysis.closest || []).concat(analysis.branches.map(item => item.branch))
+                    .map(name => branches.find(info => info.branchName === name && info.taskId !== taskId && !chain.includes(info.taskId) && !releasedBranches.has(info.taskId)))
+                    .find(Boolean);
+                  if (requested) {
+                    logger.header(`Dependency of ${taskId}: ${requested.taskId}`);
+                    const baseResult = await processTask(requested, { chain: [...chain, taskId], depth: depth + 1, baseOwner: stacked.length > 0 ? stacked[stacked.length - 1] : null });
+                    if (signal.interrupted) return outcome('INTERRUPTED');
+                    handled.add(requested.taskId);
+                    answers.setTask(taskId);
+                    foundation = await stackable();
+                    if (!foundation) {
+                      const reason = `Depends on ${requested.taskId}, which ended ${baseResult.status}`;
+                      logger.error(`${taskId}: ${reason}`);
+                      releaseStatus.markBlocked(taskId, expectedBranch, [{ taskId: requested.taskId, branch: baseResult.branch, status: baseResult.status }], reason);
+                      return outcome('BLOCKED', expectedBranch);
+                    }
+                  }
+                }
+                if (foundation) {
+                  logger.info(`${taskId} needs what ${foundation.taskId} adds: stacking its release on ${foundation.branch}`);
+                  releaseStatus.addNote(taskId, `Stacked on ${foundation.taskId} (${foundation.branch}): it needs code that release adds`);
+                  stacked.push({ taskId: foundation.taskId, branch: foundation.branch, mrLink: foundation.mrLink });
+                  base = foundation.branch;
+                  prerequisitesHandled = true;
+                  continue;
+                }
+              }
               const prerequisite = await resolvePrerequisites({
                 ownership: ownershipPlan.ownership, git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
                 mode: dependencyMode, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/', releaseStatus
@@ -961,6 +1009,7 @@ async function runRelease(options = {}) {
                 targetBranch: base || stagingBranch,
                 taskId,
                 description: branchInfo.description,
+                taskBranch: branchInfo.branchName,
                 commits: cherryPickResult.commits,
                 reviewers,
                 members: projectMembers,
@@ -968,7 +1017,6 @@ async function runRelease(options = {}) {
                 aiResolved: cherryPickResult.aiResolved,
                 snapshot: cherryPickResult.snapshot || null,
                 ownership: cherryPickResult.ownershipReport || null,
-                aiNotice: aiGate.host ? `Conflicts were decided by ${hostLabel}, not by a configured provider; review them.` : (aiGate.capabilities && aiGate.capabilities.warnings.length > 0 ? aiGate.capabilities.warnings.join('; ') : '')
               });
               mrLink = mr.url;
             } catch (error) {
@@ -986,10 +1034,12 @@ async function runRelease(options = {}) {
           unfinishedBranch = null;
           if (touchedByAi(cherryPickResult.aiResolved)) {
             // Settled by the AI: delivered as a Draft MR (see createMR) and reported as such
+            releasedBranches.set(taskId, { taskId, branch: releaseBranch.branch, mrLink });
             releaseStatus.markResolvedByAi(taskId, releaseBranch.branch, mrLink, dependsOn, cherryPickResult.aiResolved);
             logger.success(`${taskId} completed, with conflicts resolved by the AI: review the files it wrote`);
             return outcome('RESOLVED-BY-AI', releaseBranch.branch, mrLink);
           }
+          releasedBranches.set(taskId, { taskId, branch: releaseBranch.branch, mrLink });
           releaseStatus.markProcede(taskId, releaseBranch.branch, mrLink, dependsOn);
           logger.success(`${taskId} completed successfully`);
           return outcome('PROCEDE', releaseBranch.branch, mrLink);
@@ -1013,6 +1063,7 @@ async function runRelease(options = {}) {
 
     for (const branchInfo of branches) {
       if (signal.interrupted) break;
+      if (releasedBranches.has(branchInfo.taskId)) continue; // already released as the base of another task
       logger.header(`Processing ${branchInfo.taskId}`);
       await processTask(branchInfo);
     }
@@ -1341,6 +1392,26 @@ async function askForCommitHashes({ taskId, branchName }) {
     }
   ]);
   return commitHashes;
+}
+
+// --title PB-123="Some title" (repeatable): Map taskId -> title
+function parseTitleSpecs(specs = []) {
+  const titles = new Map();
+  for (const spec of specs) {
+    const index = String(spec).indexOf('=');
+    const taskId = index > 0 ? String(spec).slice(0, index).trim().toUpperCase() : '';
+    const title = index > 0 ? String(spec).slice(index + 1).trim() : '';
+    if (!taskId || !title) throw new ConfigError(`--title expects TASK-ID=text, got "${spec}"`);
+    titles.set(taskId, title);
+  }
+  return titles;
+}
+
+function attachTitles(branches, titles) {
+  for (const info of branches) {
+    const title = info && info.taskId ? titles.get(String(info.taskId).toUpperCase()) : null;
+    if (title) info.description = title;
+  }
 }
 
 // Adds the --commits hashes to each task's own (from the task file); warns about task IDs in

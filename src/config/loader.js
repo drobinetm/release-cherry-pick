@@ -102,6 +102,12 @@ function loadConfig({ validate = true } = {}) {
   if (isPlainObject(savedPrefixes)) {
     config.git.branchPrefix = { ...savedPrefixes, release: savedPrefixes.release || defaults.git.branchPrefix.release };
   }
+  // Before release.mrLanguage existed the MR language was ai.language: a saved config that chose one and never chose mrLanguage keeps it
+  const savedRelease = isPlainObject(fileConfig.release) ? fileConfig.release : {};
+  const savedAi = isPlainObject(fileConfig.ai) ? fileConfig.ai : {};
+  if (savedRelease.mrLanguage === undefined && typeof savedAi.language === 'string' && /^(es|en)/i.test(savedAi.language.trim())) {
+    config.release.mrLanguage = /^es/i.test(savedAi.language.trim()) ? 'es' : 'en';
+  }
   if (validate) {
     validateConfig(config, configPath);
   }

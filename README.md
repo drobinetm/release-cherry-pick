@@ -307,11 +307,19 @@ Any option missing from the file is filled in from these defaults when it's load
 
 GitLab authentication uses a personal access token stored in `gitlab.token` (or the `GITLAB_TOKEN` environment variable, which takes effect when the config value is empty). The GitLab host and project path are both resolved from the `origin` remote URL (SSH `git@host:group/proj.git`, `ssh://…`, or HTTPS, with or without credentials) — no `projectId` is stored. Set `gitlab.host` only when the remote's host isn't the GitLab web host, e.g. an SSH alias from `~/.ssh/config`. The AI API key can also be supplied via `RELEASE_CHERRY_PICK_AI_KEY` or the provider's own environment variable (e.g. `ANTHROPIC_API_KEY`) instead of the config file.
 
+## Merge requests
+
+Every MR description is a professional summary: a title, the branch facts (task, source branch, release branch, target), a bullet list of **what it resolves**, the scope of the release (owned and shared files, migrations and seeders taken along), the dependencies and, when conflicts were settled automatically, the files and decisions a person must review. **It never names the model, the agent or the provider.**
+
+- **Language:** `release.mrLanguage` (`"en"` by default, `"es"`), asked by `config --init`. It applies to every section and to the generated summary.
+- **Title:** `--title PB-123="Centralize reminders"` (repeatable) gives the task's title; without it the title comes from the branch name. Write it in the MR's language.
+- **Stacked MRs:** when a task needs code another task of the run adds, the base is released first and the dependent MR targets the base's release branch ("Depends on" lists the MRs to merge first). GitLab retargets it to the base branch when the MR below is merged.
+
 ## Order between tasks that depend on each other
 
-**Release the base first.** The tool does not stack one task on another inside a single run. When a task needs code that only another unreleased task adds (a class, a component or view, a config file, a column created by a migration), it stops that task as **BLOCKED** before creating anything and says what to release first, unless the base is already on the base branch (staging). Passing `PB-T1424,PB-T1468` together does not change that: `PB-T1468` is released and `PB-T1424` stays BLOCKED, in either order (a test pins both).
+**The base goes first, and the dependent task is stacked on it.** When a task needs code that only another unreleased task adds (a class, a component or view, a config file, a column created by a migration), the tool releases that base task first (even if it comes later in the list) and builds the dependent release **on top of the base's release branch**; its MR targets the base's MR, not staging. Passing `PB-T1424,PB-T1468` or `PB-T1468,PB-T1424` gives the same result (a test pins both orders).
 
-So: run `--plan` for every task, release the base task, get it merged into staging, then release the dependent ones. A task is only as complete as its prerequisites: a tag is a hint, not completeness. See `prerequisites` in the plan and `docs/host-mode.md`.
+If the base is not part of the run, the dependent task stops as **BLOCKED** before creating anything and says what to release first, unless the base is already on staging. A task is only as complete as its prerequisites: a tag is a hint, not completeness. See `prerequisites` in the plan and `docs/host-mode.md`.
 
 ## Driving it from an agent (Claude Code, OpenCode, Codex, Cursor…)
 

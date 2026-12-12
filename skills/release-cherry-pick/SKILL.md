@@ -26,9 +26,13 @@ The user gives you the task(s) to release, for example `PB-T1424: Centralize rem
 - **Release branch name and base branch:** derived by the tool (`release/<source name>`, based on the configured staging branch, `git.stagingBranch`).
 - **Settings:** stored per repository by the tool (`~/.release-cherry-pick/`). Run `release-cherry-pick config --show` to read them. Only if there is no config for this repository, ask the user to run `release-cherry-pick config --init` once.
 
-## Several tasks: respect the order of their dependencies
+## Several tasks: dependencies come first
 
-The tool does **not** stack one task on another inside a run: a task that needs code only another unreleased task adds is BLOCKED (nothing created) unless that base is already on staging, whatever the order of the list. So when the user gives several tasks: plan them all, tell the user which depends on which (`prerequisites`), release the **base** tasks first (one run each), have them merged into staging, then the dependent ones. Never pass a dependent task together with its base expecting them to be chained.
+When the user gives several tasks, pass them all in one run (`-b A,B`), with each task's title: `--title "A=<title>"`. If a task needs code another task of the run adds, the tool releases the base first (whatever the order of the list) and **stacks** the dependent release on it; the dependent MR targets the base's release branch. A dependent task whose base is **not** in the run is BLOCKED (nothing created) unless the base is already on staging: then release the base first. Tell the user which task depends on which (`prerequisites` in the plan).
+
+## Merge request text
+
+MR descriptions are written by the tool in `release.mrLanguage` (`en` by default, `es`): title, branch facts, bullets of what it resolves, scope, dependencies and what to review. **Never put the model, the agent or its name in anything that goes to the MR** (title, description, labels, comments, commit messages): do not pass `--host-agent` unless the user asks, and translate the task titles you pass in `--title` to the MR's language.
 
 ## Workflow
 

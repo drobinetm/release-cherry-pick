@@ -196,7 +196,7 @@ test('the MR and the summary say what the AI decided: Draft label, assumptions a
   assert.equal(hasDecided(aiResolved), true);
   assert.equal(AI_DECIDED_LABEL, 'ai-decided');
   const section = buildAiDecidedSection(aiResolved);
-  assert.match(section, /### AI decided/);
+  assert.match(section, /### Decisions to review/);
   assert.match(section, /Roles\.php` \(confidence: medium\)/);
   assert.match(section, /assumption: constant placed after ADMIN — no order in the file \(risk: low\)/);
   assert.match(section, /verify: grep EXECUTIVE_ACCOUNT/);

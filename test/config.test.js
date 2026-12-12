@@ -79,3 +79,27 @@ test('saveConfig writes no secret to disk when persistSecrets is false', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a saved config that chose ai.language and never release.mrLanguage keeps that language for the MRs', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcp-lang-'));
+  try {
+    const run = (saved) => execFileSync(process.execPath, ['-e', `
+      const fs = require('fs'), path = require('path');
+      const loader = require(${JSON.stringify(path.join(__dirname, '..', 'src/config/loader'))});
+      const file = loader.getConfigPath();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(saved))});
+      console.log(loader.loadConfig({ validate: false }).release.mrLanguage);
+    `], { cwd: dir, env: { ...process.env, RELEASE_CHERRY_PICK_CONFIG_DIR: path.join(dir, 'cfg') }, encoding: 'utf8' }).trim();
+    assert.equal(run({ ai: { language: 'es' } }), 'es');
+    assert.equal(run({ ai: { language: 'en' } }), 'en');
+    assert.equal(run({ ai: { language: 'es' }, release: { mrLanguage: 'en' } }), 'en', 'an explicit mrLanguage wins');
+    assert.equal(run({}), 'en', 'English by default');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

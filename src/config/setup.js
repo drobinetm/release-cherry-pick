@@ -417,6 +417,14 @@ async function setupWizard() {
       default: config.release.mrTitleFormat
     },
     {
+      type: 'list',
+      name: 'mrLanguage',
+      message: 'Language of the MR descriptions:',
+      when: (answers) => answers.autoCreateMR,
+      choices: [{ name: 'English', value: 'en' }, { name: 'Español', value: 'es' }],
+      default: config.release.mrLanguage || 'en'
+    },
+    {
       type: 'confirm',
       name: 'mrSquash',
       message: 'Check "Squash commits" on created MRs?',
@@ -498,6 +506,7 @@ async function setupWizard() {
 
   if (answers.autoCreateMR) {
     newConfig.release.mrTitleFormat = answers.mrTitleFormat;
+    newConfig.release.mrLanguage = answers.mrLanguage || config.release.mrLanguage || 'en';
     newConfig.release.mrSquash = answers.mrSquash;
     newConfig.release.mrRemoveSourceBranch = answers.mrRemoveSourceBranch;
 

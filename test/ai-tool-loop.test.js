@@ -148,7 +148,6 @@ test('evidence: what the model cites and what the tools ran reach the report, th
   const entry = { commit: 'ownership', message: 'files of PB-1', files: [{ path: 'a.txt', action: 'write', decisive: true, report: { ...verdict.report, confidence: 'medium', toolCalls: [{ tool: 'git_log', args: '{}', ok: true, finding: 'f' }, { tool: 'grep', args: '{}', ok: true, finding: 'g' }] } }] };
   const section = buildAiReportSection([entry]);
   assert.match(section, /evidence: git_log \{"symbol":"LEGACY"\} — removed by abc1234/);
-  assert.match(section, /2 read-only tool call\(s\) ran for the AI \(git_log, grep\)/);
   assert.match(buildAiDecidedSection([entry]), /evidence: git_log \{"symbol":"LEGACY"\} — removed by abc1234/);
 });
 

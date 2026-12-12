@@ -21,6 +21,7 @@ for (let i = 0; i < harness.rest.length; i++) {
   if (arg === '--local') options.local = true;
   else if (arg === '--remote') options.remote = true;
   else if (arg === '--commits') options.commits = [...(options.commits || []), harness.rest[++i]];
+  else if (arg === '--title') options.title = [...(options.title || []), harness.rest[++i]];
   else if (arg === '--ignore-existing') options.ignoreExisting = true;
   else if (arg === '--accept-tree-differences') options.acceptTreeDifferences = true;
   else if (arg === '--snapshot') options.snapshot = true;
