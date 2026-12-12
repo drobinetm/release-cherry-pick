@@ -5,10 +5,12 @@
 const { createProgram } = require('./cli');
 const { runRelease } = require('./workflow/release');
 const { setupWizard } = require('./config/setup');
-const { loadConfig, getConfigPath } = require('./config/loader');
+const { loadConfig, getConfigPath, getConfigDir } = require('./config/loader');
 const logger = require('./utils/logger');
 const events = require('./utils/events');
 const { maskSecret } = require('./utils/secrets');
+const { checkForUpdate, runUpdate } = require('./update/update');
+const pkg = require('../package.json');
 
 const program = createProgram();
 
@@ -100,5 +102,17 @@ program
       process.exit(1);
     }
   });
+
+program
+  .command('update')
+  .description('Update release-cherry-pick to the latest published version (runs npm install -g release-cherry-pick@latest)')
+  .option('--check', 'Only report whether a newer version is published; install nothing')
+  .action(async (options) => {
+    process.exit(await runUpdate({ currentVersion: pkg.version, dir: getConfigDir(), check: Boolean(options.check) }));
+  });
+
+// One line on stderr when a newer version is published (a cached lookup, refreshed at most once a day, never delaying the command).
+// Off with RELEASE_CHERRY_PICK_NO_UPDATE_CHECK=1, in CI, with --json and without a terminal.
+checkForUpdate({ currentVersion: pkg.version, dir: getConfigDir() });
 
 program.parse(process.argv);
