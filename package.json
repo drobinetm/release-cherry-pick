@@ -23,7 +23,8 @@
     "sandbox:config": "node scripts/sandbox/run-config.js",
     "test:package": "node scripts/sandbox/test-package.js",
     "schemas": "node scripts/write-schemas.js",
-    "setup": "husky"
+    "setup": "husky",
+    "version": "node scripts/stamp-changelog.js && git add CHANGELOG.md"
   },
   "lint-staged": {
     "*.js": "eslint --fix"

@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to `release-cherry-pick` are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org).
+
+Add every change under **Unreleased** as you make it. `npm version` (see [RELEASING.md](RELEASING.md)) renames that section to the new version and date.
+
+## [Unreleased]
+
+### Added
+
+- `release-cherry-pick update` runs `npm install -g release-cherry-pick@latest` (`--check` only reports whether a newer version is published).
+- A one-line notice on stderr when a newer version is published. It reads a cache (`update-check.json` in the configuration directory) refreshed in the background at most once a day, and never delays a command. It stays quiet in CI, with `--json`, without a terminal, and with `RELEASE_CHERRY_PICK_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER`).
+- Release by file ownership (default): the task's owned files plus only its hunks of shared files, as one commit; `--by-commits` keeps the previous strategy.
+- Prerequisite detection: a task whose hunks need a class, component, view or config that only other work adds stops before anything is created; the plan says what is missing, who introduced it and what to release first (`include`, `ignore` or stop).
+- Stacked releases: a dependent task is released on top of its base's release branch (also one already on origin), taking along what the base lacks; its MR targets the base's release branch and says "Depends on".
+- Host mode: the invoking agent (Claude Code, OpenCode, Codex, Cursor…) answers conflicts through request and response files, with no provider, model or API key configured; `--plan`, `--answers`, `--json`, `--resume`, `--host-dir`, `--host-wait`, `--host-agent`, `--push`, and JSON Schemas under `schemas/`.
+- A generic agent skill (`skills/release-cherry-pick`) to drive the tool in host mode.
+- AI conflict resolution (opt-in) with read-only investigation tools, native tool calling, a JSON protocol or prefetch, model-derived budgets, hunk-patch answers for large files, and a conflict benchmark.
+- `--ai-decide` and `--accept-ai-decisions`: let the AI decide what it refused to resolve, with checks, assumptions and a review; the MR is a Draft with the `ai-resolved` label.
+- Merge request text in `release.mrLanguage` (`en` by default, `es`): title, branch facts, what it resolves, scope, dependencies and what to review, never naming the model or the agent; `--title TASK=text` sets a task's title.
+- `--dry-run`, `--snapshot`, `--closure-all`, `--no-closure`, `--with-dependencies`, `--max-dependency-depth`, `--ignore-existing`, `--accept-tree-differences`, `--keep-on-conflict`.
+- Checks before anything is pushed: tree parity with the source branch, referenced files and the base schema; migrations are never edited (a task's own migrations come along).
+- The commit closure of a task (the code its commits depend on), not only the commits tagged with its ID; stops when the task is already being released; `BLOCKED` status.
+- `AGENTS.md` and `RPD.md` generated or updated at the end of a release.
+- A `node:test` suite (`npm test`).
+
+### Changed
+
+- Three-way merges use the histogram diff, so big views conflict only where they really do.
+- A big file is answered with hunk patches in host mode instead of stopping the task.
+- Secrets are kept out of the configuration file unless `security.persistSecrets` allows it, and the data sent to an AI provider is disclosed and asked for.
+- The Google API key is sent in the `x-goog-api-key` header instead of the query string.
+- `@anthropic-ai/sdk` bumped to `^1.19.0`.
+
+### Fixed
+
+- A missing staging branch fails early with a clear error.
+- The MR links the base MR of an earlier run, and "what it resolves" lists clean one-line subjects.
+- Promised hunks are judged by net effect; unresolved imports are rejected; an included migration no longer counts as a missing column.
+- Provider calls time out and the run aborts cleanly when conflict resolution fails.
+
+## [1.1.0] - 2026-11-23
+
+### Added
+
+- Local-first branch lookup (`--local`, `--remote`, `git.branchSource`), extra commits by hash (`PB-123[abc1234]`, `--commits`), wizard prefixes and MR labels.
+
+## [1.0.3], [1.0.2], [1.0.1]
+
+- Publishing to npm from a `v*` tag with Trusted Publishing and provenance; README and packaging fixes.

@@ -27,7 +27,7 @@ No `NPM_TOKEN` is needed; the workflow authenticates with OIDC.
    npm run sandbox:create && npm run sandbox:run   # optional: exercises the git flow
    ```
 
-3. Pick the version bump ([semver](https://semver.org)):
+3. Write what changed under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (the `version` script stops the release if it is empty), then pick the version bump ([semver](https://semver.org)):
 
    | Change | Command |
    | --- | --- |
@@ -35,7 +35,7 @@ No `NPM_TOKEN` is needed; the workflow authenticates with OIDC.
    | New backwards-compatible option or command | `npm version minor` |
    | Breaking change (flags, config format, behavior) | `npm version major` |
 
-   `npm version` bumps `package.json` and `package-lock.json`, creates the commit `v<version>` and the tag `v<version>`.
+   `npm version` bumps `package.json` and `package-lock.json`, renames `## [Unreleased]` in `CHANGELOG.md` to the new version and date (`scripts/stamp-changelog.js`, run by the `version` script), creates the commit `v<version>` with all of that and the tag `v<version>`. Merging to `main` never changes the version by itself: the version only moves with `npm version`.
 
 4. Push the commit and the tag together:
 
