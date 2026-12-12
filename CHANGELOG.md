@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-12
+
 ### Added
 
 - `release-cherry-pick update` runs `npm install -g release-cherry-pick@latest` (`--check` only reports whether a newer version is published).
