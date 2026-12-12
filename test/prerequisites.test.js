@@ -7,6 +7,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture, runRelease } = require('./helpers/git-fixture');
+const { CONFLICT_PROMPT } = require('../src/ai/conflict-prompt');
+const { hostBlock } = require('../src/ai/host');
 
 const PAGE = '<div>\n  <p>plain</p>\n</div>\n';
 const PAGE_WITH_CARD = '<div>\n  <p>plain</p>\n  <x-widgets.card />\n</div>\n';
@@ -116,4 +118,13 @@ test('a task whose hunks reference only what the base has is not asked anything 
   } finally {
     fx.cleanup();
   }
+});
+
+test('the model is told to check the prerequisites itself: in the conflict prompt and in the host block', () => {
+  assert.match(CONFLICT_PROMPT, /PREREQUISITE CHECK/);
+  assert.match(CONFLICT_PROMPT, /answer "needs_dependency", name it in "needs_commits"/);
+  const block = hostBlock('/tmp/response-1.json');
+  assert.match(block, /exists on repo\.baseRef/);
+  assert.match(block, /needs_dependency/);
+  assert.match(block, /git branch -r --contains/);
 });

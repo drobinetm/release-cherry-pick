@@ -69,7 +69,8 @@ async function analyzePrerequisites({ git = defaultGit, sourceRef, stagingBranch
     const unreleased = Number((await git.raw(['rev-list', '--count', `origin/${branch}`, '--not', baseRef])).trim());
     if (unreleased === 0 || unreleased > sourceUnreleased) continue;
     const match = branch.match(TASK_IN_NAME);
-    branches.push({ branch, taskId: match ? match[1].toUpperCase() : null, unreleased, coversAll });
+    const tipTime = Number((await git.raw(['log', '-1', '--format=%ct', `origin/${branch}`])).trim());
+    branches.push({ branch, taskId: match ? match[1].toUpperCase() : null, unreleased, coversAll, tipTime });
   }
   branches.sort((a, b) => Number(b.coversAll) - Number(a.coversAll) || a.unreleased - b.unreleased || a.branch.localeCompare(b.branch));
 
@@ -79,7 +80,8 @@ async function analyzePrerequisites({ git = defaultGit, sourceRef, stagingBranch
     untagged: items.filter(item => item.introducedBy && !item.taskId).length,
     branches: branches.slice(0, MAX_BRANCHES),
     // equivalent foundations: the covering branches whose size is within 5% of the smallest (siblings built on the same base tie)
-    closest: branches.filter(item => item.coversAll && item.unreleased <= Math.ceil(((branches.find(other => other.coversAll) || {}).unreleased || 0) * 1.05)).map(item => item.branch),
+    // oldest tip first: a foundation exists before the work built on top of it
+    closest: branches.filter(item => item.coversAll && item.unreleased <= Math.ceil(((branches.find(other => other.coversAll) || {}).unreleased || 0) * 1.05)).sort((a, b) => a.tipTime - b.tipTime).map(item => item.branch),
     releases: releases.sort()
   };
 }
@@ -96,10 +98,10 @@ function describePrerequisites(analysis, taskId) {
     lines.push(`  A release that already carries it exists: ${analysis.releases.join(', ')} — get it merged into the base first, then run ${taskId} again.`);
   } else if (analysis.branches.length > 0) {
     const label = (item) => `${item.branch}${item.taskId ? ` (${item.taskId})` : ''}, ${item.unreleased} commit(s) not on the base${item.coversAll ? '' : ', covers only part'}`;
-    const closest = analysis.branches.filter(item => analysis.closest.includes(item.branch));
+    const closest = analysis.closest.map(name => analysis.branches.find(item => item.branch === name)).filter(Boolean);
     const first = closest[0] || analysis.branches[0];
     lines.push(`  It lives on: ${closest.length > 0 ? closest.map(label).join('; ') : label(first)}${analysis.branches.length > Math.max(closest.length, 1) ? ` (also carried by ${analysis.branches.length - Math.max(closest.length, 1)} larger branch(es))` : ''}`);
-    if (closest.length > 1) lines.push('  These branches share the same base: the one the task was built on is the one to release first.');
+    if (closest.length > 1) lines.push('  These branches share the same base and are listed oldest first (a foundation exists before the work built on it): release the first one unless you know the task was built on another.');
     lines.push(`  Release it first: release-cherry-pick release -b ${first.branch} — then run ${taskId} again.`);
   } else {
     lines.push('  No other branch carries it: it comes only from commits of the source branch itself.');

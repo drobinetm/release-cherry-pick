@@ -23,7 +23,7 @@ const HOST_RULES = 'Do not edit files in the worktree (repo.worktree): the tool 
 
 const hostBlock = (responseFile) => [
   '## HOST (you are the invoking agent)',
-  'You are the invoking agent. You may investigate the repository with your own tools using the refs in repo.* before answering (git log -S, git show, grep, running tests in a SEPARATE scratch checkout if needed). Do not modify files in repo.worktree. Reply with the JSON object only, written to ' + responseFile + '.'
+  'You are the invoking agent. You may investigate the repository with your own tools using the refs in repo.* before answering (git log -S, git show, grep, running tests in a SEPARATE scratch checkout if needed). Before writing a file, check with those tools that everything your result references (classes, imports, components, views, config) exists on repo.baseRef (git ls-tree, git grep); if it exists only in the history of the source branch and nothing in OWNED_FILES provides it, answer needs_dependency and name it and the branch that carries it (git log --diff-filter=A, git branch -r --contains). Do not modify files in repo.worktree. Reply with the JSON object only, written to ' + responseFile + '.'
 ].join('\n');
 
 // The agent did not answer within --host-wait: the run stops with exit code 75 and can be resumed

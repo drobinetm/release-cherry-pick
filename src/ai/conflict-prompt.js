@@ -130,6 +130,10 @@ const INSERTIONS = [
   },
   {
     after: '- If OURS already contains the intent of a hunk (same behaviour, maybe different shape), keep OURS and do not duplicate it.',
+    add: '\n- PREREQUISITE CHECK (before writing the file, even when the conflict itself is easy): for every class, import, Blade component, view, config key or constant that your result references or that the delta adds a reference to, confirm it exists in OURS (the release base), is provided by OWNED_FILES or is defined by lines you write. If it exists only in the source branch\'s history (added by other commits, often a refactor the task was built on) and nothing releases it with the task, the file cannot work on the release branch: answer "needs_dependency", name it in "needs_commits" and, when you can tell, the commit and the branch that carry it. Never stub it, never copy it from THEIRS to make the file compile.'
+  },
+  {
+    after: '- If OURS already contains the intent of a hunk (same behaviour, maybe different shape), keep OURS and do not duplicate it.',
     add: '\n- ADD/ADD: when the conflict type says add/add, the file was introduced independently on both sides and there is no common BASE. OURS is the version that evolved on the release base: keep every behaviour that exists only in OURS (settings such as a timezone, extra guards, extra checks) and carry over only what the COMMIT DELTA (the task\'s own changes) adds, adapted to OURS. If the two versions differ too much to merge safely, answer "needs_human" and name the exact behaviours at risk.'
   },
   {
