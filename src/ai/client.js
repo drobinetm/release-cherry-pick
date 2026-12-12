@@ -237,7 +237,8 @@ function anthropicToolSession({ apiKey, model, baseURL, definitions, maxTokens, 
     const response = await requestWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: maxTokens, messages, ...(allowTools ? { tools } : {}) })
+      // The history holds tool_use/tool_result blocks, which the API only accepts together with `tools`: keep them and forbid calls
+      body: JSON.stringify({ model, max_tokens: maxTokens, messages, tools, ...(allowTools ? {} : { tool_choice: { type: 'none' } }) })
     }, timeoutMs);
     if (!response.ok) throw new Error(`Anthropic API error ${response.status}: ${response.text}`);
     const data = JSON.parse(response.text);

@@ -28,6 +28,14 @@ test('scoring: status, must_contain, must_not_contain, files and the acceptance 
   assert.equal(score(answers.resolved('a.php', GOOD), fixtureOf({ expect: { status: 'resolved', files: ['other.php'] } })).pass, false);
 });
 
+test('a patch answer is scored against the conflicted version of the fixture', () => {
+  const marked = 'a\n<<<<<<< release\nours1\n=======\ntask1\n>>>>>>> task\nb\n';
+  const patch = answers.raw({ file: 'a.php', action: 'patch', patches: [{ hunkIndex: 1, decision: 'merged', replacement: 'both1', reason: 'r' }], content: undefined });
+  const fixture = fixtureOf({ ours: 'a\nours1\nb\n', marked, expect: { status: 'resolved', must_contain: ['both1'] } });
+  assert.deepEqual(scoreAnswer(patch, fixture), { pass: true, reasons: [], status: 'resolved' });
+  assert.equal(scoreAnswer(patch, { ...fixture, marked: null }).pass, false, 'without the conflicted version it cannot be applied');
+});
+
 test('fixtures load from an external directory: a saved prompt or rendered values; JSON without expect is ignored', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcp-bench-'));
   try {

@@ -38,7 +38,7 @@ function loadFixtures(dir) {
     const prompt = data.prompt ? fs.readFileSync(path.resolve(dir, data.prompt), 'utf8') : renderConflictPrompt(data.values);
     const file = data.file || (prompt.match(/^FILE:\s*(\S+)/m) || [])[1];
     if (!file) throw new Error(`${name}: no "file" and no FILE: line in the prompt`);
-    fixtures.push({ name: name.replace(/\.json$/, ''), prompt, file, ours: typeof data.ours === 'string' ? data.ours : null, repo: data.repo || null, sourceRef: data.sourceRef || null, stagingBranch: data.stagingBranch || 'staging', expect: data.expect });
+    fixtures.push({ name: name.replace(/\.json$/, ''), prompt, file, ours: typeof data.ours === 'string' ? data.ours : null, marked: data.values && typeof data.values.conflictedContent === 'string' ? data.values.conflictedContent : null, repo: data.repo || null, sourceRef: data.sourceRef || null, stagingBranch: data.stagingBranch || 'staging', expect: data.expect });
   }
   return fixtures;
 }
@@ -49,7 +49,7 @@ function scoreAnswer(text, fixture) {
   const reasons = [];
   const parsed = parseModelResponse(text);
   if (parsed.error) return { pass: false, reasons: [`invalid answer: ${parsed.error}`], status: 'invalid' };
-  const verdict = evaluateModelResult(parsed.result, { filePath: fixture.file, ours: fixture.ours, marked: null });
+  const verdict = evaluateModelResult(parsed.result, { filePath: fixture.file, ours: fixture.ours, marked: fixture.marked });
   const status = verdict.outcome === 'accepted' ? 'resolved' : verdict.outcome;
   if (expect.status && status !== expect.status) reasons.push(`status ${status}, expected ${expect.status}${verdict.outcome !== 'accepted' && parsed.result.status === 'resolved' ? ` (rejected by the acceptance rules: ${verdict.reason})` : ''}`);
   const body = verdict.outcome === 'accepted' ? String(verdict.content || '') : '';

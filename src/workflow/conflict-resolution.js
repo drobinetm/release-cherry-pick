@@ -165,8 +165,8 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   }
   budget.calls++;
   // A file the model cannot write back whole is answered with a hunk patch, which the tool applies
-  const fileBytes = Math.max(...[input.ours, input.theirs, input.conflicted].map(text => Buffer.byteLength(text || '', 'utf8')));
-  const patchMode = limits.budgets ? chooseAnswerMode(limits.budgets, Math.max(Buffer.byteLength(input.theirs || '', 'utf8'), Buffer.byteLength(input.ours || '', 'utf8')), hasConflictMarkers(input.conflicted || '')) === 'patch' : false;
+  const fileBytes = Math.max(...[input.ours, input.theirs].map(text => Buffer.byteLength(text || '', 'utf8')));
+  const patchMode = limits.budgets ? chooseAnswerMode(limits.budgets, fileBytes, hasConflictMarkers(input.conflicted || '')) === 'patch' : false;
   if (!patchMode && limits.budgets && fileBytes * 1.15 > limits.budgets.maxWholeFileBytes) {
     return { stop: needsHuman(`${label} is too large for the model to write back whole (about ${Math.round(fileBytes / 1024)} KB, output limit about ${Math.round(limits.budgets.maxWholeFileBytes / 1024)} KB) and has no conflict regions to patch`, { files: done }) };
   }

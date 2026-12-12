@@ -50,6 +50,13 @@ test('conflict regions are numbered in order and a patch replaces exactly those,
   assert.equal(applyPatches(MARKED, [{ hunkIndex: 1, replacement: '' }, { hunkIndex: 2, replacement: 'x' }]).content, 'a\nb\nx\nc\n', 'an empty replacement removes the region');
 });
 
+test('a patch on a CRLF file keeps CRLF line endings, whatever the model wrote', () => {
+  const crlf = MARKED.replace(/\n/g, '\r\n');
+  const patched = applyPatches(crlf, [{ hunkIndex: 1, replacement: 'ours1\ntask1\n' }, { hunkIndex: 2, replacement: 'both2\r\nmore' }]);
+  assert.equal(patched.content, 'a\r\nours1\r\ntask1\r\nb\r\nboth2\r\nmore\r\nc\r\n');
+  assert.equal(applyPatches(MARKED, [{ hunkIndex: 1, replacement: 'x\r\ny' }, { hunkIndex: 2, replacement: 'z' }]).content, 'a\nx\ny\nb\nz\nc\n', 'LF files stay LF');
+});
+
 test('a patch answer must cover every region exactly once', () => {
   for (const [patches, message] of [
     [[{ hunkIndex: 1, replacement: 'x' }], /no patch for hunk\(s\) 2/],

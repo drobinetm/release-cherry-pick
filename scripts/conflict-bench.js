@@ -60,7 +60,7 @@ async function main() {
   const result = await runBench({
     fixtures, modes, repetitions: options.repetitions, capabilities,
     complete: (prompt) => completeText(settings, prompt, { maxTokens: budgets.maxTokens, timeoutMs: 300000 }),
-    createSession: capabilities.toolCalling || modes.includes('native') ? (definitions) => createToolSession(settings, definitions, { maxTokens: budgets.maxTokens, timeoutMs: 300000 }) : null,
+    createSession: capabilities.toolCalling ? (definitions) => createToolSession(settings, definitions, { maxTokens: budgets.maxTokens, timeoutMs: 300000 }) : null,
     createGitFor: (repo) => createGit(repo),
     onRow: (row) => console.log(`  ${row.pass ? 'PASS' : 'FAIL'} ${row.fixture} [${row.mode} #${row.rep}] ${row.ms} ms${row.pass ? '' : ` — ${row.reasons.join('; ')}`}`)
   });

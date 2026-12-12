@@ -109,12 +109,13 @@ function applyPatches(marked, patches) {
   const missing = regions.map((_, index) => index + 1).filter(index => !byIndex.has(index));
   if (missing.length > 0) return { error: `no patch for hunk(s) ${missing.join(', ')}` };
 
+  const crlf = marked.includes('\r\n');
   const out = [];
   let cursor = 0;
   regions.forEach((region, index) => {
     out.push(...lines.slice(cursor, region.start));
     const replacement = byIndex.get(index + 1);
-    if (replacement !== '') out.push(...replacement.replace(/\r?\n$/, '').split('\n'));
+    if (replacement !== '') out.push(...replacement.replace(/\r?\n$/, '').split(/\r?\n/).map(line => (crlf ? `${line}\r` : line)));
     cursor = region.end + 1;
   });
   out.push(...lines.slice(cursor));

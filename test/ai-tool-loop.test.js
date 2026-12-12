@@ -207,6 +207,19 @@ test('Anthropic: tool_use blocks and tool_result messages, over the messages API
   });
 });
 
+test('Anthropic: the forced last turn keeps the tools (the history has tool_use blocks) and forbids calling them', async () => {
+  await withFetch((n) => (n === 1
+    ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu1', name: 'grep', input: { ref: 'base', pattern: 'x' } }] }
+    : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done' }] }), async (requests) => {
+    const session = createToolSession({ providerId: 'anthropic', apiKey: 'K', model: 'claude-x', baseURL: '' }, defs, {});
+    await session.start('PROMPT');
+    assert.equal(requests[0].body.tool_choice, undefined);
+    assert.deepEqual(await session.submit([{ id: 'tu1', name: 'grep', text: 'found', ok: true }], { allowTools: false }), { kind: 'final', text: 'done' });
+    assert.equal(requests[1].body.tools.length, defs.length);
+    assert.deepEqual(requests[1].body.tool_choice, { type: 'none' });
+  });
+});
+
 test('Google: function declarations and functionResponse parts', async () => {
   await withFetch((n) => (n === 1
     ? { candidates: [{ content: { parts: [{ functionCall: { name: 'file_exists', args: { ref: 'base', path: 'a' } } }] } }] }

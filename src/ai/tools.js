@@ -49,7 +49,7 @@ function createToolbox({ git, cwd, stagingBranch, sourceRef, runVerify = null, v
   const cap = (text) => {
     const value = String(text);
     if (Buffer.byteLength(value, 'utf8') <= maxResultBytes) return value;
-    return `${Buffer.from(value, 'utf8').subarray(0, maxResultBytes).toString('utf8')}\n... (result cut at ${maxResultBytes} bytes: ask for a narrower range or path)`;
+    return `${Buffer.from(value, 'utf8').subarray(0, maxResultBytes).toString('utf8').replace(/\uFFFD$/, '')}\n... (result cut at ${maxResultBytes} bytes: ask for a narrower range or path)`;
   };
 
   // release | base | source | a commit of the source range. Anything else is refused.
@@ -119,6 +119,7 @@ function createToolbox({ git, cwd, stagingBranch, sourceRef, runVerify = null, v
       if (rows.length === 0) return 'no commit of the source range matches';
       if (typeof symbol === 'string') {
         const history = await symbolHistory(git, sourceRef, stagingBranch, symbol, 15);
+        if (history.length === 0) return `no commit of the source range adds or removes ${symbol}`;
         return history.map(commit => `${commit.hash.slice(0, 9)} ${commit.subject} (${commit.removed > commit.added ? 'removes' : 'adds'} ${symbol})`).join('\n');
       }
       return `${rows.slice(0, 40).join('\n')}${rows.length > 40 ? `\n... ${rows.length - 40} more commit(s)` : ''}`;
