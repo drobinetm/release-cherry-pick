@@ -191,3 +191,11 @@ test('release: --snapshot without the AI cannot merge a shared file: CONFLICT, t
     s.fx.cleanup();
   }
 });
+
+test('three-way merges use the histogram diff, and a change on each side of the same file still merges', () => {
+  const { MERGE_FILE_ARGS, merge3 } = require('../src/git/snapshot');
+  assert.ok(MERGE_FILE_ARGS.includes('--diff-algorithm=histogram'));
+  const base = 'a\nb\nc\nd\ne\n';
+  assert.deepEqual(merge3(process.cwd(), 'a\nb\nc\nd\nE\n', base, 'A\nb\nc\nd\ne\n'), { content: 'A\nb\nc\nd\nE\n', conflict: false });
+  assert.equal(merge3(process.cwd(), 'a\nX\nc\nd\ne\n', base, 'a\nY\nc\nd\ne\n').conflict, true);
+});
