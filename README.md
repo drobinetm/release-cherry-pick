@@ -307,6 +307,20 @@ Any option missing from the file is filled in from these defaults when it's load
 
 GitLab authentication uses a personal access token stored in `gitlab.token` (or the `GITLAB_TOKEN` environment variable, which takes effect when the config value is empty). The GitLab host and project path are both resolved from the `origin` remote URL (SSH `git@host:group/proj.git`, `ssh://…`, or HTTPS, with or without credentials) — no `projectId` is stored. Set `gitlab.host` only when the remote's host isn't the GitLab web host, e.g. an SSH alias from `~/.ssh/config`. The AI API key can also be supplied via `RELEASE_CHERRY_PICK_AI_KEY` or the provider's own environment variable (e.g. `ANTHROPIC_API_KEY`) instead of the config file.
 
+## Driving it from an agent (Claude Code, OpenCode, Codex, Cursor…)
+
+In **host mode** the agent that runs the tool is its AI: no provider, model or key to configure, and the model that answers is the one already active in the agent's session. It works the same in any agent that can run shell commands and read and write files, OpenCode included.
+
+The agent skill that drives the tool lives in [`skills/release-cherry-pick/SKILL.md`](skills/release-cherry-pick/SKILL.md) and is also published in [agent-toolkit](https://github.com/drobinetm/agent-toolkit). Install it for your agent:
+
+```bash
+npx skills add drobinetm/agent-toolkit --skill release-cherry-pick -a claude-code   # or: -a opencode, -a codex
+```
+
+Or copy the folder by hand: Claude Code `.claude/skills/release-cherry-pick/` (`~/.claude/skills/` for all projects), OpenCode `.opencode/skills/release-cherry-pick/` (`~/.config/opencode/skills/` for all projects), or `.agents/skills/` for the agents that read that path.
+
+The flow the skill runs: `release-cherry-pick release -b <TASK> --plan --json` (read-only) → an answers file → `release-cherry-pick release -b <TASK> --ai-mode host --json --answers <file> --host-agent <name>` in the background → the agent answers each `request-<n>.json` with a `response-<n>.json`. Nothing is pushed without `--push`. Full contract: [`docs/host-mode.md`](docs/host-mode.md).
+
 ## Testing in development
 
 `npm test` runs the automated unit tests (`test/*.test.js`, the built-in `node:test` runner — no extra dependencies): the commit-tag regex, release-branch naming, config merge/validation and secret stripping, `-b`/`--commits` parsing, AI prompt/consent/key handling, and the AGENTS.md/RPD.md prompt flow. They never touch a real GitLab or repository. To validate a change end to end, first install the git hooks once per clone (the repo has no `prepare` script on purpose, so nothing hook-related ships in the published package):
