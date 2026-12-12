@@ -366,7 +366,9 @@ async function computeOwnership({ git = defaultGit, sourceRef, stagingBranch, ta
     }
     for (const [dir, files] of newByDir) {
       const mine = files.filter(file => owned.has(file));
-      if (mine.length === 0 || mine.length * 2 < files.length) continue;
+      // a cluster, not a pair: a directory that holds one file per feature (routes/inc, config) must not turn the neighbour of a single
+      // owned file into the task's, which then drags in everything that neighbour references
+      if (mine.length < 3 || mine.length * 2 < files.length) continue;
       for (const file of files) {
         if (owned.has(file)) continue;
         const by = (addedBy.get(file) || [])[0];
