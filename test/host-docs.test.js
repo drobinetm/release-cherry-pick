@@ -53,7 +53,7 @@ test('the documentation covers every flag, event, exit code, run file, request f
   for (const code of ['| 0 |', '| 1 |', '| 3 |', '| 75 |', '| 130 |']) assert.ok(doc.includes(code), code);
   for (const file of ['run.json', 'answers.json', 'request-1.json', 'response-1.json', 'request-1.retry-1.json', 'response-1.retry-1.json', 'state.json']) assert.ok(doc.includes(file), file);
   for (const field of Object.keys(REQUEST_SCHEMA.properties)) assert.ok(doc.includes(`\`${field}\``), `the request field ${field} is not documented`);
-  for (const field of Object.keys(RESPONSE_SCHEMA.properties)) assert.ok(doc.includes(`\`${field}\``) || doc.includes(`${field}`), `the response field ${field} is not documented`);
+  for (const field of Object.keys(RESPONSE_SCHEMA.properties)) assert.ok(doc.includes(`\`${field}\``) || doc.includes(`"${field}"`), `the response field ${field} is not documented`);
   for (const prompt of ['selectedBranches', 'useSaved', 'saveSelection', 'chosenBranch', 'chosenSource', 'existingRelease', 'includeLoose', 'includeOffBranch', 'enterHashes', 'commitHashes', 'taskClosure', 'includeNeededCommits', 'releaseDependencies', 'untaggedCommits', 'acceptOwnership', 'acceptTreeDifferences', 'useSnapshot', 'aiDecisionAll', 'aiDecision:<file>', 'humanAnswer:<file>', 'acceptAiDecisions', 'keepOnConflict', 'reviewerUsernames', 'saveReport', 'generateDocs']) {
     assert.ok(doc.includes(prompt), `the prompt ${prompt} is not documented`);
   }
@@ -64,7 +64,7 @@ test('every prompt name in the documented catalog exists in the source (the doc 
   const sources = ['src/workflow/release.js', 'src/workflow/closure-flow.js', 'src/workflow/dependencies-flow.js', 'src/workflow/missing-commits-flow.js', 'src/workflow/ownership-flow.js', 'src/workflow/existing-release-flow.js', 'src/workflow/ai-decision-flow.js', 'src/git/parity.js', 'src/git/branch-selector.js', 'src/gitlab/reviewer-selector.js', 'src/doc/docs-flow.js']
     .map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
   for (const prompt of ['selectedBranches', 'useSaved', 'saveSelection', 'chosenBranch', 'chosenSource', 'existingRelease', 'includeLoose', 'includeOffBranch', 'enterHashes', 'commitHashes', 'taskClosure', 'includeNeededCommits', 'releaseDependencies', 'untaggedCommits', 'acceptOwnership', 'acceptTreeDifferences', 'useSnapshot', 'aiDecisionAll', 'acceptAiDecisions', 'keepOnConflict', 'reviewerUsernames', 'saveReport', 'generateDocs']) {
-    assert.ok(sources.includes(`'${prompt}'`) || sources.includes(`name: '${prompt}'`) || sources.includes(`${prompt}`), prompt);
+    assert.match(sources, new RegExp(`name: ['"\`]${prompt}['"\`]`), `no prompt named ${prompt} in the source`);
   }
   assert.ok(sources.includes('aiDecision:'), 'aiDecision:<file>');
   assert.ok(sources.includes('humanAnswer:'), 'humanAnswer:<file>');

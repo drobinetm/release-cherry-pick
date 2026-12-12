@@ -30,7 +30,15 @@ function serializableOptions(options) {
 
 function writeRunFile({ runId, runDir, repoRoot, options, answers }) {
   const file = path.join(runDir, 'run.json');
-  const previous = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+  let previous = null;
+  // Only a RESUME continues the saved run; a new run in an old directory starts its own run.json (and answers copy)
+  if (options.resume && fs.existsSync(file)) {
+    try {
+      previous = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (error) {
+      throw new ConfigError(`${file} is not valid JSON (${error.message}): it cannot be resumed`, { cause: error });
+    }
+  }
   const saved = serializableOptions({ ...options, hostDir: runDir });
   if (options.answers) {
     // A copy inside the run directory: the run can be resumed even if the original file moves
@@ -62,8 +70,14 @@ function loadRun(arg, { tmpDir = os.tmpdir() } = {}) {
 // The options of a resumed run: the saved ones, plus the few the caller may change. It must be started from the same repository.
 function prepareResume(options, { repoRoot = null, tmpDir = os.tmpdir() } = {}) {
   const { runDir, run } = loadRun(options.resume, { tmpDir });
-  if (repoRoot && run.cwd && fs.realpathSync(run.cwd) !== fs.realpathSync(repoRoot)) {
-    throw new ConfigError(`--resume ${options.resume}: this run was started in ${run.cwd}, not in ${repoRoot}`);
+  if (repoRoot && run.cwd) {
+    let sameRepository;
+    try {
+      sameRepository = fs.realpathSync(run.cwd) === fs.realpathSync(repoRoot);
+    } catch {
+      sameRepository = false; // the repository of the saved run no longer exists (moved or deleted)
+    }
+    if (!sameRepository) throw new ConfigError(`--resume ${options.resume}: this run was started in ${run.cwd}, not in ${repoRoot}`);
   }
   const merged = { ...run.options, hostDir: runDir, resume: run.runId };
   for (const key of RESUME_OVERRIDES) if (options[key] !== undefined) merged[key] = options[key];

@@ -38,7 +38,7 @@ program
   .option('--yes', 'Take the default of every prompt without an answer (only with --dry-run or --accept-defaults)')
   .option('--accept-defaults', 'Allow --yes outside --dry-run: you accept the defaults of every unanswered prompt')
   .option('--plan', 'Do all the read-only analysis (existing releases, commits, ownership or closure, expected conflicts) and print a plan with the questions and an answers template, WITHOUT creating anything')
-  .option('--json', 'Print NDJSON events (plan, request, resolved, needs_decision, check_failed, summary, error) on stdout and everything for people on stderr')
+  .option('--json', 'Print NDJSON events (plan, request, resolved, needs_decision, check_failed, summary, error) on stdout and everything for people on stderr. Non-interactive: every prompt needs an answer (--answers), or --yes with --dry-run/--accept-defaults')
   .option('--host-dir <dir>', 'Host mode: the directory where the requests for the invoking agent are written and its responses read (default: a new directory under the OS temp dir; never inside the repository)')
   .option('--host-wait <seconds>', 'Host mode: how long to wait for each answer before stopping with exit code 75 (default 900)')
   .option('--host-agent <name>', 'Host mode: the name of the invoking agent, shown in the MR and the summary')

@@ -306,3 +306,52 @@ test('the plan schema matches what --plan prints (required keys, question shape)
   assert.deepEqual(PLAN_SCHEMA.required, ['schema', 'generatedAt', 'strategy', 'ai', 'tasks', 'questions', 'answersTemplate']);
   assert.deepEqual(Object.keys(PLAN_SCHEMA.properties.questions.items.properties).sort(), ['choices', 'default', 'key', 'message', 'name', 'task', 'type']);
 });
+
+// two independent tasks that need no AI: the first one finishes, the second has no answer
+function twoTaskFixture() {
+  const fx = createFixture();
+  fx.git('checkout', '-q', 'staging');
+  for (const id of ['PB-1', 'PB-2']) {
+    fx.branch(`feature/${id}-x`);
+    fx.commit(`[${id}] add ${id}`, { [`${id}.txt`]: `${id}\n` });
+    fx.push(`feature/${id}-x`);
+    fx.git('checkout', '-q', 'staging');
+  }
+  return fx;
+}
+
+test('a run that has to stop for a missing answer still reports the tasks it had finished', () => {
+  const fx = twoTaskFixture();
+  try {
+    const answersFile = writeAnswers(fx, { 'acceptOwnership@PB-1': true });
+    const plain = runRelease(fx, ['-b', 'PB-1,PB-2', '--answers', answersFile], {}, { files: true });
+    assert.equal(plain.code, 3, plain.out);
+    assert.match(plain.out, /"acceptOwnership" \(task PB-2\)/);
+    assert.match(plain.out, /Release Summary/);
+    assert.match(plain.out, /\[PB-1\] release\/PB-1-x — PROCEDE/);
+    assert.deepEqual(fx.localBranches().filter(name => name.startsWith('release/')), ['release/PB-1-x'], 'what finished stays');
+
+    fx.git('branch', '-D', 'release/PB-1-x');
+    const json = runRelease(fx, ['-b', 'PB-1,PB-2', '--json', '--answers', answersFile], {}, { files: true });
+    assert.equal(json.code, 3);
+    const found = ndjson(json.stdout);
+    assert.deepEqual(found.map(event => event.event), ['needs_decision', 'summary', 'error']);
+    assert.equal(found[1].results[0].task, 'PB-1');
+    assert.equal(found[1].counts.procede, 1);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('--json says it needs answers: in the help and in the error of the first unanswered prompt', () => {
+  const fx = fixture();
+  try {
+    const help = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), 'release', '--help'], { encoding: 'utf8' }).stdout;
+    assert.match(help.replace(/\s+/g, ' '), /Non-interactive: every prompt needs an answer \(--answers\), or --yes with --dry-run\/--accept-defaults/);
+    const run = runRelease(fx, ['-b', 'PB-1', '--json'], {}, { files: true });
+    assert.equal(run.code, 3);
+    assert.match(run.stderr, /Add it to the answers file/);
+  } finally {
+    fx.cleanup();
+  }
+});

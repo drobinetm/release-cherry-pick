@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const { createFixture, runReleaseAsync, startAgent } = require('./helpers/git-fixture');
 const answers = require('./helpers/model-answers');
 const { createHostChannel, resolveRunDir, HostTimeoutError, hostBlock } = require('../src/ai/host');
+const { REQUEST_SCHEMA_ID: REQUEST_ID } = require('../src/ai/host-schemas');
 const { validateHostAnswer, REQUEST_SCHEMA_ID, RESPONSE_SCHEMA } = require('../src/ai/host-schemas');
 const { buildAiReportSection, buildAiDecidedSection } = require('../src/report/ai-report');
 
@@ -300,4 +301,83 @@ test('the report says the invoking agent decided, with its assumptions and evide
   assert.match(decided, /assumption: w — y \(risk: low\)/);
   assert.match(decided, /evidence: git log -S x — f/);
   assert.match(buildAiReportSection([{ ...entry, by: undefined }]), /resolved by an AI model/);
+});
+
+test('channel: a retry response left by an earlier run is never taken for the answer to a new retry request', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcp-host-stale-'));
+  try {
+    const stale = answers.resolved('f.txt', 'STALE\n');
+    fs.writeFileSync(path.join(dir, 'response-1.retry-1.json'), stale);
+    const channel = createHostChannel({ runDir: dir, waitSeconds: 10, pollMs: 20 });
+    const agent = startAgent(dir, (request, name) => {
+      if (name === 'request-1.json') return 'not json at all';
+      return fs.existsSync(request.responseFile) ? null : answers.resolved('f.txt', 'FRESH\n');
+    });
+    const text = await channel.request('PROMPT', { file: 'f.txt' });
+    agent.stop();
+    assert.equal(JSON.parse(text).content, 'FRESH\n', 'the old response was removed when the retry was asked');
+    assert.deepEqual(agent.seen.map(item => item.name), ['request-1.json', 'request-1.retry-1.json'], 'the agent really was asked');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('channel: an answer pre-seeded in a directory the tool did not make is not trusted, and one it made is', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcp-host-seed-'));
+  try {
+    const prompt = 'THE PROMPT';
+    const seed = () => {
+      fs.writeFileSync(path.join(dir, 'request-1.json'), JSON.stringify({ schema: REQUEST_ID, id: 1, promptBody: prompt }));
+      fs.writeFileSync(path.join(dir, 'response-1.json'), answers.resolved('f.txt', 'SEEDED\n'));
+    };
+    seed();
+    const distrusting = createHostChannel({ runDir: dir, waitSeconds: 0, pollMs: 10, allowReuse: false });
+    await assert.rejects(distrusting.request(prompt, { file: 'f.txt' }), HostTimeoutError);
+    assert.ok(!fs.existsSync(path.join(dir, 'response-1.json')), 'the seeded answer was discarded');
+    seed();
+    const trusting = createHostChannel({ runDir: dir, waitSeconds: 0, pollMs: 10, allowReuse: true });
+    assert.equal(JSON.parse(await trusting.request(prompt, { file: 'f.txt' })).content, 'SEEDED\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a run directory that already exists must be a private directory of the user', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rcp-host-perm-'));
+  try {
+    const open = path.join(base, 'open');
+    fs.mkdirSync(open);
+    fs.chmodSync(open, 0o777);
+    assert.throws(() => resolveRunDir({ hostDir: open }), /is writable by group or others \(mode 777\)/);
+    const group = path.join(base, 'group');
+    fs.mkdirSync(group);
+    fs.chmodSync(group, 0o770);
+    assert.throws(() => resolveRunDir({ hostDir: group }), /writable by group or others/);
+    const private_ = path.join(base, 'private');
+    fs.mkdirSync(private_);
+    fs.chmodSync(private_, 0o700);
+    assert.equal(resolveRunDir({ hostDir: private_ }).runDir, private_);
+    const asFile = path.join(base, 'file');
+    fs.writeFileSync(asFile, 'x');
+    assert.throws(() => resolveRunDir({ hostDir: asFile }), /is not a directory/);
+    const fresh = resolveRunDir({ hostDir: path.join(base, 'fresh') }).runDir;
+    assert.equal(fs.statSync(fresh).mode & 0o777, 0o700, 'a new one is created private');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('answers left in a run directory are reused only when the tool wrote its run.json there', async () => {
+  const fx = fixture();
+  try {
+    const first = await hostRun(fx, () => answers.resolved('a.conf', MERGED));
+    assert.equal(first.code, 0, first.out);
+    fx.git('branch', '-D', 'release/PB-1-x');
+    fs.rmSync(path.join(first.dir, 'run.json'));
+    const second = await hostRun(fx, null, ['--host-wait', '1']);
+    assert.equal(second.code, 75, 'nobody answered and the old response was not trusted');
+    assert.doesNotMatch(second.out, /was answered before/);
+  } finally {
+    fx.cleanup();
+  }
 });

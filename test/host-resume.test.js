@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture, runRelease, runReleaseAsync, startAgent } = require('./helpers/git-fixture');
 const answers = require('./helpers/model-answers');
-const { prepareResume, loadRun, RUN_SCHEMA_ID } = require('../src/workflow/host-run');
+const { prepareResume, loadRun, writeRunFile, RUN_SCHEMA_ID } = require('../src/workflow/host-run');
 
 const MERGED = 'alpha=staging+task\n';
 
@@ -34,9 +34,9 @@ const answersFor = (fx, extra = {}) => {
   return file;
 };
 
-async function firstRun(fx, args, handler, wait = '1') {
+async function firstRun(fx, args, handler, wait = '1', extra = {}) {
   const dir = dirOf(fx);
-  const run = runReleaseAsync(fx, ['-b', 'PB-1', '--ai-mode', 'host', '--host-dir', dir, '--host-wait', wait, '--answers', answersFor(fx), ...args], {}, { files: true });
+  const run = runReleaseAsync(fx, ['-b', 'PB-1', '--ai-mode', 'host', '--host-dir', dir, '--host-wait', wait, '--answers', answersFor(fx, extra), ...args], {}, { files: true });
   const agent = handler ? startAgent(dir, handler) : { seen: [], stop() {} };
   const result = await run.done;
   agent.stop();
@@ -144,5 +144,41 @@ test('resume refuses what it cannot continue: unknown runs, other repositories, 
   } finally {
     fx.cleanup();
     other.cleanup();
+  }
+});
+
+test('a new run in an old directory starts its own run.json and answers copy; only a resume appends to the saved run', async () => {
+  const fx = fixture();
+  try {
+    const first = await firstRun(fx, [], null, '1', { old: 1 });
+    assert.equal(first.code, 75, first.out);
+    const before = readJson(path.join(first.dir, 'run.json'));
+    assert.deepEqual(readJson(path.join(first.dir, 'answers.json')), { 'acceptOwnership@PB-1': true, old: 1 });
+    const second = await firstRun(fx, ['--host-agent', 'second-agent'], null, '1', { fresh: 2 });
+    assert.equal(second.code, 75, second.out);
+    const after = readJson(path.join(first.dir, 'run.json'));
+    assert.equal(after.options.hostAgent, 'second-agent', 'the options are the ones of the new run');
+    assert.deepEqual(after.resumes, [], 'it is not a resume');
+    assert.deepEqual(readJson(path.join(first.dir, 'answers.json')), { 'acceptOwnership@PB-1': true, fresh: 2 }, 'the copy is the new run\'s, matching the run.json that points to it');
+    assert.equal(before.options.hostAgent, undefined);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('a corrupt run.json, or a repository that no longer exists, is a clear error', () => {
+  const fx = fixture();
+  try {
+    const dir = dirOf(fx);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'run.json'), '{broken');
+    assert.throws(() => writeRunFile({ runId: 'r', runDir: dir, repoRoot: fx.work, options: { resume: 'r' }, answers: {} }), /run\.json is not valid JSON .*: it cannot be resumed/);
+    // without --resume the old file is simply replaced
+    const run = writeRunFile({ runId: 'r2', runDir: dir, repoRoot: fx.work, options: { branches: 'PB-1' }, answers: {} });
+    assert.deepEqual([run.runId, run.resumes], ['r2', []]);
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ schema: RUN_SCHEMA_ID, runId: 'r3', runDir: dir, cwd: path.join(fx.root, 'moved-away'), createdAt: 'x', options: {}, resumes: [] }));
+    assert.throws(() => prepareResume({ resume: dir }, { repoRoot: fx.work }), /was started in .*moved-away, not in /);
+  } finally {
+    fx.cleanup();
   }
 });

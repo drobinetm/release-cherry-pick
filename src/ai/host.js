@@ -68,6 +68,15 @@ function resolveRunDir({ hostDir = null, repoRoot = null, runId = null, tmpDir =
       throw new ConfigError(`--host-dir ${dir} is inside the repository: the requests hold source code and must not end up in a commit (use a directory outside ${root})`);
     }
   }
+  if (fs.existsSync(dir)) {
+    // A directory somebody else owns, or that others can write to, could feed the run answers it never asked the agent for
+    const stat = fs.statSync(dir);
+    if (!stat.isDirectory()) throw new ConfigError(`--host-dir ${dir} is not a directory`);
+    if (process.platform !== 'win32') {
+      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) throw new ConfigError(`--host-dir ${dir} belongs to another user`);
+      if ((stat.mode & 0o022) !== 0) throw new ConfigError(`--host-dir ${dir} is writable by group or others (mode ${(stat.mode & 0o777).toString(8)}): use a private directory (chmod 700)`);
+    }
+  }
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return { runId: id, runDir: dir };
 }
@@ -85,7 +94,8 @@ function structuredInput(input) {
 }
 
 // `waitSeconds` 0 means "do not wait": the first unanswered request times out at once (used by --plan-less dry probes and tests)
-function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SECONDS, pollMs = DEFAULT_POLL_MS, agent = null, onEvent = null } = {}) {
+//   allowReuse  reuse an answer already in the run directory (same prompt): only for a directory this tool created (it has run.json)
+function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SECONDS, pollMs = DEFAULT_POLL_MS, agent = null, onEvent = null, allowReuse = true } = {}) {
   if (!runDir) throw new Error('createHostChannel needs a runDir');
   let counter = 0;
   let context = { worktree: process.cwd(), task: null, releaseBranch: null, baseRef: null, sourceRef: null, sourceTip: null };
@@ -129,6 +139,8 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
     };
     const put = (name, responseName, extra, body) => {
       const responseFile = file(responseName);
+      // An answer left by an earlier run is not the answer to this request
+      fs.rmSync(responseFile, { force: true });
       const payload = { ...base, ...extra, prompt: `${hostBlock(responseFile)}\n\n${body}`, promptBody: body, responseFile };
       writeAtomic(file(name), JSON.stringify(payload, null, 2));
       return payload;
@@ -137,7 +149,7 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
     // The same request answered before (a resumed run): reuse the answer instead of asking again
     const requestName = `request-${n}.json`;
     const responseName = `response-${n}.json`;
-    if (fs.existsSync(file(requestName)) && fs.existsSync(file(responseName))) {
+    if (allowReuse && fs.existsSync(file(requestName)) && fs.existsSync(file(responseName))) {
       try {
         const earlier = JSON.parse(fs.readFileSync(file(requestName), 'utf8'));
         if (sha(earlier.promptBody) === sha(prompt)) {

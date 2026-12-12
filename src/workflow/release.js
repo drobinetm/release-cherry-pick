@@ -344,6 +344,16 @@ async function runRelease(options = {}) {
   const plans = [];
   // Cleanup (return to the starting branch, delete empty release branches) runs when the loop
   // ends, if it throws, and on Ctrl+C
+  // The same event as the end-of-run summary; also sent when a stopper (no answer, no agent) ends the run after some tasks finished
+  const summaryEvent = () => {
+    const summary = releaseStatus.getSummary();
+    return {
+      event: 'summary',
+      counts: { total: summary.total, procede: summary.procede, noProcede: summary.noProcede, conflict: summary.conflict, skipped: summary.skipped, blocked: summary.blocked, aiResolved: summary.aiResolved },
+      results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes }))
+    };
+  };
+  try {
   await runInterruptible(async (signal) => {
     const outcome = (status, branch = null, mrLink = null) => ({ status, branch, mrLink });
 
@@ -598,8 +608,7 @@ async function runRelease(options = {}) {
               } catch (error) {
                 if (signal.interrupted) return outcome('INTERRUPTED');
                 if (answers.isRunStopper(error)) throw error;
-                if (answers.isRunStopper(error)) throw error;
-              logger.warn(`Failed to create MR: ${error.message}`);
+                logger.warn(`Failed to create MR: ${error.message}`);
               }
             }
 
@@ -982,6 +991,14 @@ async function runRelease(options = {}) {
     startingPoint,
     unfinishedBranch ? [...emptyBranches, unfinishedBranch] : emptyBranches
   ));
+  } catch (error) {
+    // What was finished before the run had to stop is still reported (those tasks stay as they are)
+    if (answers.isRunStopper(error) && !planMode && releaseStatus.getSummary().total > 0) {
+      releaseStatus.displaySummary();
+      events.emit(summaryEvent());
+    }
+    throw error;
+  }
 
   // --plan: nothing was created; print what is known and the questions a real run would ask
   if (planMode) {
@@ -1000,14 +1017,7 @@ async function runRelease(options = {}) {
 
   // Display summary
   releaseStatus.displaySummary();
-  {
-    const summary = releaseStatus.getSummary();
-    events.emit({
-      event: 'summary',
-      counts: { total: summary.total, procede: summary.procede, noProcede: summary.noProcede, conflict: summary.conflict, skipped: summary.skipped, blocked: summary.blocked, aiResolved: summary.aiResolved },
-      results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes }))
-    });
-  }
+  events.emit(summaryEvent());
 
   // Optional final recap: just the release branches this run actually created and kept (PROCEDE),
   // handy for scripting/copy-paste instead of parsing the full status report above.

@@ -39,7 +39,9 @@ async function createHostGate({ options, onEvent = null }) {
   const waitSeconds = options.hostWait === undefined ? DEFAULT_WAIT_SECONDS : Number(options.hostWait);
   if (!Number.isFinite(waitSeconds) || waitSeconds < 0) throw new ConfigError('--host-wait must be a number of seconds (0 or more)');
   const { runId, runDir } = resolveRunDir({ hostDir: options.hostDir || null, repoRoot, runId: options.resume || null });
-  const channel = createHostChannel({ runDir, runId, waitSeconds, pollMs: Number(process.env.RCP_HOST_POLL_MS) || undefined, agent: options.hostAgent || null, onEvent });
+  // Answers left in the directory are only trusted when this tool made it (run.json), never in one someone else prepared
+  const allowReuse = require('fs').existsSync(require('path').join(runDir, 'run.json'));
+  const channel = createHostChannel({ allowReuse, runDir, runId, waitSeconds, pollMs: Number(process.env.RCP_HOST_POLL_MS) || undefined, agent: options.hostAgent || null, onEvent });
   logger.info('AI: decisions are made by the invoking agent (host mode); nothing is sent to a configured provider.');
   logger.info(`host: run directory ${runDir} (requests are written there; answer each with response-<n>.json)`);
   return {

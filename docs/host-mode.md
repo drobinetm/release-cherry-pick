@@ -19,13 +19,13 @@ Everything in this document is also enforced by the code and the schemas in `sch
 | `--host-dir <dir>` | The run directory. Default: a new directory under the OS temp dir (`…/release-cherry-pick-host/<runId>`). **Never inside the repository** (the requests hold source code): an explicit directory inside it is refused. |
 | `--host-wait <seconds>` | How long to wait for each response (default 900). On timeout the run stops with **exit code 75**. |
 | `--host-agent <name>` | The agent's name, shown in the MR and the summary ("decided by the invoking agent (name)"). |
-| `--resume <runId>` | Start again the release of an earlier host run, reusing the requests already answered (see below). A run id, or the path of a run directory. |
+| `--resume <runId>` | Start again the release of an earlier host run, reusing the requests already answered (see below). A **new** run (without `--resume`) in an old directory starts its own `run.json` and answers copy instead of continuing the old one. A run id, or the path of a run directory. |
 | `--push` | Allow pushing the release branch and opening the MR. **Without it host mode never pushes nor opens an MR** (it logs "would push"). The MR is a Draft whenever the AI decided anything. |
 | `--answers <file.json>` | Answer every prompt of the flow from a file (below). |
 | `--yes` | Take the default of every prompt without an answer. Only with `--dry-run` or `--accept-defaults`. |
 | `--accept-defaults` | Allows `--yes` outside `--dry-run`: you accept the defaults of every unanswered prompt. |
 | `--plan` | All the read-only analysis, **creating nothing** (no branch, commit, file or run directory). |
-| `--json` | NDJSON events on **stdout**; everything meant for people goes to **stderr**. |
+| `--json` | NDJSON events on **stdout**; everything meant for people goes to **stderr**. It is **non-interactive**: every prompt needs an answer (`--answers`, or `--yes` with `--dry-run`/`--accept-defaults`), otherwise the first unanswered prompt stops the run with exit code 3 — it cannot be combined with answering at a terminal. |
 | `--ai-decide` / `--no-ai-decide` | What to do when the agent answers `needs_human` for a file: let it decide anyway (decisive mode) or leave the file pending. Without either, the prompt `aiDecisionAll` is asked. |
 | `--accept-ai-decisions` | With `--ai-decide`: keep the decisions without the final confirmation (`acceptAiDecisions`). |
 | `--keep-on-conflict` / `--no-keep-on-conflict` | Keep or delete the local release branch when some files stay pending (prompt `keepOnConflict`). |
@@ -39,7 +39,7 @@ The usual flags (`-b`, `-f`, `--by-commits`, `--no-closure`, `--with-dependencie
 |---|---|
 | 0 | The run finished (tasks can still be `CONFLICT`, `BLOCKED`…: read the `summary` event). |
 | 1 | Error (also a wrong answer in the answers file, a `--host-dir` inside the repository…). |
-| 3 | A prompt has no answer. The `needs_decision` event and the message say exactly what to add to the answers file. |
+| 3 | A prompt has no answer. The `needs_decision` event and the message say exactly what to add to the answers file. The tasks that had already finished stay as they are and are reported (the `summary` event is sent before `error`); the rerun may ask for answers of the tasks it reaches next. |
 | 75 | No response within `--host-wait`. The run directory has `state.json`; answer and run again with `--resume`. |
 | 130 | Interrupted (Ctrl+C). |
 
@@ -57,7 +57,7 @@ The usual flags (`-b`, `-f`, `--by-commits`, `--no-closure`, `--with-dependencie
   state.json                    only after a timeout: what it was waiting for
 ```
 
-Requests are written atomically (temporary file, then rename). Write your response the same way, or at least in one write: the tool reads it once its size is stable. Files are created with mode 0600 in a 0700 directory.
+A `--host-dir` that already exists must be a **directory of yours that group and others cannot write to** (mode 0700); otherwise the run refuses to start. Answers already in a directory are reused **only when the tool wrote a `run.json` there** — never in a directory somebody else prepared — and a response left over from an earlier run is deleted when the request it would answer is written again (including retry responses). Requests are written atomically (temporary file, then rename). Write your response the same way, or at least in one write: the tool reads it once its size is stable. Files are created with mode 0600 in a 0700 directory.
 
 ## A request (`request-<n>.json`, schema `release-cherry-pick.host-request/v1`)
 
