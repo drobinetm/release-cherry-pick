@@ -7,6 +7,8 @@ const { runRelease } = require('./workflow/release');
 const { setupWizard } = require('./config/setup');
 const { loadConfig, getConfigPath, getConfigDir } = require('./config/loader');
 const logger = require('./utils/logger');
+const { extractTaskIdFromBranch } = require('./git/branch-parser');
+const { getDefaultConfig } = require('./config/defaults');
 const events = require('./utils/events');
 const { maskSecret } = require('./utils/secrets');
 const { checkForUpdate, runUpdate } = require('./update/update');
@@ -107,6 +109,8 @@ program
   .command('arbiter')
   .description('Read-only: which conflicts between staging and a branch develop already settles (develop is compared by content, nothing is written)')
   .requiredOption('-b, --branch <branch>', 'The source branch (local or on origin)')
+  .option('--task <id>', 'Limit it to the files of this task (default: the task ID in the branch name, if any)')
+  .option('--all-files', 'Every file the branch touches, not only the task\'s')
   .option('--develop <branch>', 'The branch used as arbiter', 'develop')
   .option('--no-fetch', 'Do not fetch from origin first')
   .option('--json', 'Print the report as JSON')
@@ -114,7 +118,9 @@ program
     try {
       const config = loadConfig({ validate: false });
       const { runArbiter, formatArbiter } = require('./workflow/arbiter');
-      const report = await runArbiter({ branch: options.branch, develop: options.develop, staging: (config && config.git && config.git.stagingBranch) || 'staging', fetch: options.fetch });
+      const prefixes = (config && config.git && config.git.branchPrefix) || getDefaultConfig().git.branchPrefix;
+      const taskId = options.task ? String(options.task).toUpperCase() : extractTaskIdFromBranch(options.branch, prefixes);
+      const report = await runArbiter({ branch: options.branch, taskId, allFiles: Boolean(options.allFiles), develop: options.develop, staging: (config && config.git && config.git.stagingBranch) || 'staging', fetch: options.fetch });
       console.log(options.json ? JSON.stringify(report, null, 2) : formatArbiter(report));
     } catch (error) {
       logger.error(error.message);

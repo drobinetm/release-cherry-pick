@@ -123,6 +123,49 @@ test('the arbiter command reports what develop settles and writes nothing', () =
   }
 });
 
+test('readBlobs reads many blobs with one process, tells absent ones apart and handles names with spaces', () => {
+  const fx = createFixture();
+  try {
+    fx.commit('files', { 'a b.txt': 'one\n', 'c.txt': 'two\n\n' });
+    const { readBlobs } = require('../src/workflow/arbiter');
+    const blobs = readBlobs(['HEAD:a b.txt', 'HEAD:nope.txt', 'HEAD:c.txt'], fx.work);
+    assert.equal(blobs.get('HEAD:a b.txt'), 'one\n');
+    assert.equal(blobs.get('HEAD:nope.txt'), null);
+    assert.equal(blobs.get('HEAD:c.txt'), 'two\n\n');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('with a task ID only the files of that task are in scope; --all-files brings every file of the branch', () => {
+  const fx = createFixture();
+  try {
+    fx.commit('base files', { 'f.txt': 'f base line\n', 'h.txt': 'h base line\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    fx.git('checkout', '-q', '-b', 'develop');
+    fx.git('push', '-q', '-u', 'origin', 'develop');
+    fx.branch('feature/PB-1-x', 'staging');
+    fx.commit('[PB-1] task change', { 'f.txt': 'f branch line\n' });
+    fx.commit('[PB-2] another task on the same branch', { 'h.txt': 'h branch line\n' });
+    fx.push('feature/PB-1-x');
+    fx.git('checkout', '-q', 'staging');
+    fx.commit('staging moves on', { 'f.txt': 'f staging line\n', 'h.txt': 'h staging line\n' });
+    fx.git('push', '-q', 'origin', 'staging');
+    const task = JSON.parse(cli(fx, ['-b', 'feature/PB-1-x', '--json']).stdout);
+    assert.equal(task.scope.kind, 'task');
+    assert.equal(task.scope.taskId, 'PB-1');
+    assert.deepEqual(task.files.map(file => file.file), ['f.txt']);
+    const all = JSON.parse(cli(fx, ['-b', 'feature/PB-1-x', '--all-files', '--json']).stdout);
+    assert.equal(all.scope.kind, 'branch');
+    assert.deepEqual(all.files.map(file => file.file).sort(), ['f.txt', 'h.txt']);
+    const forced = JSON.parse(cli(fx, ['-b', 'feature/PB-1-x', '--task', 'pb-2', '--json']).stdout);
+    assert.equal(forced.scope.taskId, 'PB-2');
+    assert.deepEqual(forced.files.map(file => file.file), ['h.txt']);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('the arbiter command prints a readable summary and fails clearly for a missing branch', () => {
   const fx = setup();
   try {

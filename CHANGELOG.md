@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Changed
+
+- `arbiter` is limited to the task's own files (owned and shared, from the task ID in the branch name or `--task <ID>`) and uses the task's version of each file on the branch side, so other tasks' hunks on the same branch no longer count; `--all-files` (and a branch without a task ID) keeps the previous scope. Blobs are read in batch with one `git cat-file --batch` process and develop only for the files that can conflict.
+
 ## [1.6.0] - 2026-12-13
 
 ### Added
