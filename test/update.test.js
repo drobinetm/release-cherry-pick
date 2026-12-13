@@ -88,7 +88,7 @@ test('update installs globally only when a newer version exists; --check install
 
     assert.equal(await runUpdate({ currentVersion: '1.2.0', dir, log, install, fetchLatest: async () => '1.3.0' }), 0);
     assert.equal(installs, 1);
-    assert.match(out.join('\n'), /Running: pnpm add --global release-cherry-pick@latest/);
+    assert.match(out.join('\n'), /Running: pnpm add --global release-cherry-pick@latest --config\.minimum-release-age=0/);
     assert.doesNotMatch(out.join('\n'), /npm install/);
     assert.equal(readCache(dir).latest, '1.3.0');
 

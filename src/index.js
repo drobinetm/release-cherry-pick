@@ -130,7 +130,7 @@ program
 
 program
   .command('update')
-  .description('Update release-cherry-pick to the latest published version (runs pnpm add --global release-cherry-pick@latest)')
+  .description('Update release-cherry-pick to the latest published version (runs pnpm add --global release-cherry-pick@latest --config.minimum-release-age=0)')
   .option('--check', 'Only report whether a newer version is published; install nothing')
   .action(async (options) => {
     process.exit(await runUpdate({ currentVersion: pkg.version, dir: getConfigDir(), check: Boolean(options.check) }));

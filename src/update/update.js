@@ -12,7 +12,9 @@ const { spawnSync } = require('child_process');
 const PACKAGE = 'release-cherry-pick';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const INSTALL_COMMAND = 'pnpm';
-const INSTALL_ARGS = ['add', '--global', `${PACKAGE}@latest`];
+// pnpm 12 holds back versions published less than a day ago (minimum-release-age), so `@latest` would resolve to an older one right after a
+// publish, even though this command has just confirmed the newer one; 0 lets this install take it (it applies to the whole install).
+const INSTALL_ARGS = ['add', '--global', `${PACKAGE}@latest`, '--config.minimum-release-age=0'];
 
 // "1.2.0" -> [1, 2, 0]; a pre-release suffix is ignored. null when it is not a version.
 function parseVersion(text) {
@@ -94,7 +96,7 @@ function isCheckDisabled(env = process.env, argv = process.argv) {
 }
 
 function noticeText(current, latest) {
-  return `Update available: ${PACKAGE} ${current} → ${latest}. Run "${PACKAGE} update" (pnpm add --global ${PACKAGE}@latest).`;
+  return `Update available: ${PACKAGE} ${current} → ${latest}. Run "${PACKAGE} update" (pnpm add --global ${PACKAGE}@latest --config.minimum-release-age=0).`;
 }
 
 // Prints the notice from the cache and refreshes the cache in the background when it is older than a day.
@@ -128,7 +130,7 @@ function runPnpmInstall(log = console.log) {
   return result.error ? 1 : (result.status === null ? 1 : result.status);
 }
 
-// `release-cherry-pick update`: asks the registry and runs `pnpm add --global release-cherry-pick@latest` (with --check, only reports).
+// `release-cherry-pick update`: asks the registry and runs `pnpm add --global release-cherry-pick@latest --config.minimum-release-age=0` (with --check, only reports).
 // Resolves to the exit code.
 async function runUpdate({ currentVersion, dir, check = false, log = console.log, fetchLatest = fetchLatestVersion, install = runPnpmInstall } = {}) {
   const latest = await fetchLatest({ timeoutMs: 10000 });

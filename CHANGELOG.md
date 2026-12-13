@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Fixed
+
+- `release-cherry-pick update` passes `--config.minimum-release-age=0` to pnpm 12, which holds back versions published less than a day ago: right after a release `@latest` resolved to an older version (1.1.0) while the command had just confirmed the newer one. The update notice shows the same command.
+
 ## [1.7.0] - 2026-12-13
 
 ### Changed
