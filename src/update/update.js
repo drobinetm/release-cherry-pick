@@ -11,7 +11,8 @@ const { spawnSync } = require('child_process');
 
 const PACKAGE = 'release-cherry-pick';
 const DAY_MS = 24 * 60 * 60 * 1000;
-const INSTALL_ARGS = ['install', '-g', `${PACKAGE}@latest`];
+const INSTALL_COMMAND = 'pnpm';
+const INSTALL_ARGS = ['add', '--global', `${PACKAGE}@latest`];
 
 // "1.2.0" -> [1, 2, 0]; a pre-release suffix is ignored. null when it is not a version.
 function parseVersion(text) {
@@ -93,7 +94,7 @@ function isCheckDisabled(env = process.env, argv = process.argv) {
 }
 
 function noticeText(current, latest) {
-  return `Update available: ${PACKAGE} ${current} → ${latest}. Run "${PACKAGE} update" (npm install -g ${PACKAGE}@latest).`;
+  return `Update available: ${PACKAGE} ${current} → ${latest}. Run "${PACKAGE} update" (pnpm add --global ${PACKAGE}@latest).`;
 }
 
 // Prints the notice from the cache and refreshes the cache in the background when it is older than a day.
@@ -116,14 +117,20 @@ function checkForUpdate({ currentVersion, dir, env = process.env, argv = process
   }
 }
 
-function runNpmInstall() {
-  const result = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', INSTALL_ARGS, { stdio: 'inherit', shell: process.platform === 'win32' });
+// pnpm does not run the dependencies' install scripts unless they are allowed, which makes it the safer way to install a global CLI.
+// Exit code 127 (the shell's "command not found") when pnpm is not installed.
+function runPnpmInstall(log = console.log) {
+  const result = spawnSync(process.platform === 'win32' ? `${INSTALL_COMMAND}.cmd` : INSTALL_COMMAND, INSTALL_ARGS, { stdio: 'inherit', shell: process.platform === 'win32' });
+  if (result.error && result.error.code === 'ENOENT') {
+    log('pnpm is not installed. Install it first (https://pnpm.io/installation, or "corepack enable pnpm") and run the update again.');
+    return 127;
+  }
   return result.error ? 1 : (result.status === null ? 1 : result.status);
 }
 
-// `release-cherry-pick update`: asks the registry and runs `npm install -g release-cherry-pick@latest` (with --check, only reports).
+// `release-cherry-pick update`: asks the registry and runs `pnpm add --global release-cherry-pick@latest` (with --check, only reports).
 // Resolves to the exit code.
-async function runUpdate({ currentVersion, dir, check = false, log = console.log, fetchLatest = fetchLatestVersion, install = runNpmInstall } = {}) {
+async function runUpdate({ currentVersion, dir, check = false, log = console.log, fetchLatest = fetchLatestVersion, install = runPnpmInstall } = {}) {
   const latest = await fetchLatest({ timeoutMs: 10000 });
   if (!latest) {
     log(`Could not reach the npm registry to look up the latest ${PACKAGE} version.`);
@@ -140,9 +147,9 @@ async function runUpdate({ currentVersion, dir, check = false, log = console.log
       return 0;
     }
   }
-  log(`Running: npm ${INSTALL_ARGS.join(' ')}`);
-  const code = install();
-  log(code === 0 ? `Updated. Run "${PACKAGE} --version" to confirm.` : `npm exited with code ${code}. If it is a permissions error, run it with the rights your npm prefix needs (or use a Node version manager).`);
+  log(`Running: ${INSTALL_COMMAND} ${INSTALL_ARGS.join(' ')}`);
+  const code = install(log);
+  log(code === 0 ? `Updated. Run "${PACKAGE} --version" to confirm.` : code === 127 ? 'Not updated.' : `pnpm exited with code ${code}. If it is a permissions error, check the pnpm global directory ("pnpm setup") or use a Node version manager.`);
   return code;
 }
 
