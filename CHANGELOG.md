@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-13
+
 ### Added
 
 - A release whose files reference code it does not carry is no longer just BLOCKED when the answer exists: the tool looks for a release branch of this run or on origin that already carries it and stacks the release on it (its MR targets it and says "Depends on"); this now also happens after the commit-by-commit series (the release restarts on that base), not only for file ownership. When nothing carries it, the BLOCKED reason says which branch introduces it, so it can be released first. `--no-dependencies` keeps the previous behaviour.
