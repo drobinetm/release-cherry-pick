@@ -1,0 +1,48 @@
+# Choosing the commits: closure and file ownership
+
+How `release-cherry-pick` decides what goes into a task's release branch. Back to the [README](../README.md).
+
+## Finding the task's commits
+
+**Commits missing the task tag.** Commits are found by their `[TASK-ID] description` title. One that mentions the ID loosely (`PB-123: fix`) is detected and offered; one with no ID at all (`fix typo`) can only be added by hash: in brackets after the task in `-b` (`PB-123[<hash>,<hash>]`, a leading `+` on each hash is optional), with `--commits PB-123=<hash>[,<hash>...]`, with `[+<hash>, ...]` at the end of the task's line in the branch list file, or by typing it when a task has no tagged commits (the tool offers it). Each hash is checked before the release branch is created: unknown/ambiguous hashes and merge commits make the task `NO PROCEDE`, commits already on staging are skipped, and a commit that isn't on the task's branch needs your confirmation. Added commits are cherry-picked in branch-history order with the tagged ones and listed under the task in the summary. Hashes given for the same task in several ways are merged. They're ignored with `--list-branches`, which doesn't cherry-pick.
+
+A bare task ID is resolved to its real branch (same as the file input); for a full branch name, the task ID is extracted from it. Branches whose name doesn't start with a task ID are skipped with a warning.
+
+**Where branches are looked up.** By default (`git.branchSource: "local"`) the tool looks at your **local** feature/hotfix branches first and falls back to `origin` for branches you don't have locally, so a branch you haven't pushed can be released too. Commits are cherry-picked from whichever copy was chosen; the release branch is still created from `origin/staging` and pushed, and the MR is opened from it, so the source branch never needs to be on origin. If your local copy is **behind** `origin` (someone pushed commits you haven't pulled), the tool says so and asks which version to release — `origin`'s by default — instead of silently leaving those commits out. Use `--remote` (or `git.branchSource: "remote"`) to look at `origin` only, and `--local` to force local-first when the config says `remote`. `--list-branches` opens each MR straight from the source branch, so it always looks branches up on `origin` and can't be combined with `--local`.
+
+## Commit closure: what the task's code depends on
+
+Commits are found by their `[TASK-ID]` title, but a task's code also depends on commits that don't carry its ID (another author's engine, a Blade partial, a test helper): they never conflict, so nothing would notice them missing. Before creating the release branch the tool grows the chosen commits into the task's **closure** (`src/git/closure.js`, no AI), looking at the commits of the source branch that aren't on `staging`:
+
+| Reason | What it is | Default |
+|---|---|---|
+| `tagged` / `loose` | the task ID is in the subject / elsewhere in the message | on |
+| `file-closure` | untagged commits that touch **files the task owns**, and the commits that **added** the files the selected code references (Blade `@include`/`@extends`/`view()`, `config()`, project PHP classes by `composer.json` PSR-4; the file must not be on the base), repeated until nothing new appears (`release.closureMaxDepth`, default 2) | on |
+| `shared` | untagged commits that only share a *hub* or a *shared* file with the task (see below) | off |
+| `needed-by` | tagged for another task, but the task's code needs it (it adds a referenced file) | on |
+| `other-task` | tagged for another task, not needed | off |
+| `ignored` | lock-file churn, docs/specs-only, whitespace-only and scratch/debug commits, plus commits whose subject looks like `style:`/`format:`/`lint:` when nobody chose them (a *tagged* `[PB-1] format dates…` is real work and is kept): never picked | off |
+
+**Which files recruit.** Following every file the task touches pulled in far too much on a real branch (a bulk-update commit arrived just because it and the task both edit a big controller: 189 proposed commits against about 107 that belong). So the closure only grows through files the task *owns*:
+
+- a **hub** is a file touched by more than `release.closureHubThreshold` (default **15**) unreleased commits: the closure never grows through it — the task's own hunks in it come from the chosen commits;
+- a file is **owned** when a selected commit *adds* it, or at least `release.closureOwnedPercent` (default **50**) % of the unreleased commits touching it are already selected;
+- any other file the task touches is **shared** (it exists on the base and the task only edits it): it never recruits.
+
+## File ownership (default strategy)
+
+The unit of selection is the **file**, not the commit. For each task the tool computes, read-only, from the source tip:
+
+- **owned files** — files the task adds on the branch (added by a commit tagged with its ID) and everything an owned file needs that the base lacks: Blade views/partials/components, config files, PSR-4 classes (nested packages included), same-namespace classes, constants, consumers of owned code, and siblings in directories that are mostly owned. A file added only by commits tagged for **another** task is never owned unless an owned file references it.
+- **shared files** — files the base already has: only the task's **hunks** are taken (the hunks of its tagged commits, plus the hunks that wire an owned class, command, route or view into them: a schedule line, a binding, a menu entry, a route include). Wiring hunks of commits tagged for another task never count, and a reference found in a shared hunk never makes the referenced file owned (so another feature wired into the same provider does not leak in).
+- **left out** — everything else, each with its reason (not referenced by the task / belongs to another task / documentation, lock or scratch file / not on the source tip).
+
+You see the totals, the owned folders, the shared files with the commits that provide each hunk and what was left out, and confirm once (`--with-dependencies` takes it, `--no-dependencies` declines). The result is **one commit** on the release branch: owned files as they are on the task's version of the tip, shared files as branch point + only the task's hunks, both 3-way merged onto the release. The tool never resolves a conflict itself: anything that does not merge cleanly (an owned file that also changed on the release branch, a hunk that does not apply) goes through the same AI conflict flow as commits (`--ai-resolve` / the one-time authorization; the prompt INPUT carries OWNED_FILES, SHARED_FILES with the hunks to bring and their commits, LEFT_OUT and the release rules), or stops the task as CONFLICT (needs human). Files that the release branch and the task branch each introduced on their own (**add/add**) have no common base: they are flagged on the ownership screen and merged 2-way by the AI (or a person), keeping what only exists on the release side and carrying over only what the task's commits changed. A hunk that cannot be located is reported as `hunk not applicable` instead of being dropped or turned into a deletion. Hunks that do not apply onto the branch point are shown to the model as the raw diffs of the commits that provide them (with the branch tip version as THEIRS), and an AI answer that leaves out something a promised hunk adds is rejected once and then left to a person. All conflicting files are processed before stopping: the report lists what the AI resolved and what still needs a person, and the local release branch keeps the resolved files (`--keep-on-conflict`, default asked; `--no-keep-on-conflict` deletes it; never pushed). A class constant used by the released files that the release tree does not define blocks the task and looks for the commit that introduces it.
+
+The untagged commits left out because they only share hub/shared files are the `shared` group: collapsed into a single, **off-by-default** choice in the list ("include all N shared commits — they come through hub files such as …"). The tool always prints the totals and the 10 hub files that kept commits out. `--closure-all` turns on the `shared` and `other-task` groups too. To tune the thresholds for a repository, or to see what a task's closure would be without releasing anything, `node scripts/closure-report.js --repo <dir> --source <ref> --task <ID> [--base staging] [--hub-threshold N] [--owned-percent N] [--list] [--expect-include h,… --expect-exclude h,… --expect-path p,…]` prints the counts by reason and the hub files, read-only.
+
+Commits whose **patch is already on `staging`** under another SHA (squash, cherry-pick; `git cherry`) are listed as already on the base and not applied. When something was added you get one checkbox list grouped by reason (author, subject, files), in history order; `--with-dependencies` takes the defaults without asking, `--no-closure` (or `--no-dependencies`) keeps only the commits that carry the ID, as before. Commits given by hash are never ignored. The release summary notes the closure ("Commit closure: 12 commit(s) (5 tagged, 4 file-closure, 3 needed-by); 2 already on the base; 1 ignored").
+
+`--by-commits` (or `--no-closure`, or `-l`) keeps the commit-by-commit series. `node scripts/closure-report.js --repo <dir> --source <ref> --task <ID> --by-files [--reference <ref of a finished release>] [--expect-path p,…] [--expect-exclude-path text,…]` prints the owned/shared/left-out sets and compares them with a finished release's files, read-only.
+
+[← Back to the documentation index](README.md)
