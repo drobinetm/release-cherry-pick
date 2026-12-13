@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
 ### Changed
 
 - `release-cherry-pick update` installs with pnpm (`pnpm add --global release-cherry-pick@latest`), which does not run dependencies' install scripts by default. If pnpm is missing it says so and exits with 127 instead of falling back to npm; the update notice shows the pnpm command.
