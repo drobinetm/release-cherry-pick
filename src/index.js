@@ -104,6 +104,25 @@ program
   });
 
 program
+  .command('arbiter')
+  .description('Read-only: which conflicts between staging and a branch develop already settles (develop is compared by content, nothing is written)')
+  .requiredOption('-b, --branch <branch>', 'The source branch (local or on origin)')
+  .option('--develop <branch>', 'The branch used as arbiter', 'develop')
+  .option('--no-fetch', 'Do not fetch from origin first')
+  .option('--json', 'Print the report as JSON')
+  .action(async (options) => {
+    try {
+      const config = loadConfig({ validate: false });
+      const { runArbiter, formatArbiter } = require('./workflow/arbiter');
+      const report = await runArbiter({ branch: options.branch, develop: options.develop, staging: (config && config.git && config.git.stagingBranch) || 'staging', fetch: options.fetch });
+      console.log(options.json ? JSON.stringify(report, null, 2) : formatArbiter(report));
+    } catch (error) {
+      logger.error(error.message);
+      process.exit(1);
+    }
+  });
+
+program
   .command('update')
   .description('Update release-cherry-pick to the latest published version (runs pnpm add --global release-cherry-pick@latest)')
   .option('--check', 'Only report whether a newer version is published; install nothing')

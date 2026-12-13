@@ -80,6 +80,7 @@ It asks a few questions (reviewers, confirmations), then prints the MR link and 
 | Continue although a release branch or MR already exists | `release-cherry-pick release -b PB-123 --ignore-existing` |
 | See what would happen, change nothing | `release-cherry-pick release -b PB-123 --plan` |
 | Show or change the configuration | `release-cherry-pick config --show` / `config --init` |
+| See which conflicts develop already settles (read-only) | `release-cherry-pick arbiter -b feature/my-branch` |
 | Update the tool | `release-cherry-pick update` |
 
 All options: `release-cherry-pick release --help`. On PowerShell, put comma lists in quotes: `-b "PB-123,PB-124"`.
