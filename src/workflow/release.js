@@ -7,9 +7,10 @@ const logger = require('../utils/logger');
 const { loadConfig, saveConfig } = require('../config/loader');
 const { setupWizard, ensureAiSettings } = require('../config/setup');
 const { ensureAiConsent } = require('../config/ai-consent');
-const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash, extractTaskIdFromBranch, describeBranch, isTaskId } = require('../git/branch-parser');
+const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash, describeBranch, isTaskId } = require('../git/branch-parser');
 const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, resolveBranchNameForTaskId } = require('../git/branch-selector');
-const { buildReleaseBranchName, createReleaseBranch, discardReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
+const { branchInfoFromName, proposeTaskIds } = require('./branch-task-id');
+const { releaseBranchFor, createReleaseBranch, discardReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
 const { captureStartingPoint, restoreStartingPoint, runInterruptible } = require('../git/repo-state');
 const { cherryPickCommits, getCommitsToCherryPick, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
 const gitlab = require('../gitlab/client');
@@ -221,11 +222,12 @@ async function runRelease(options = {}) {
       compareBranches
     );
 
+    const proposals = proposeTaskIds(branchEntries.map(e => e.name), config.git.branchPrefix);
     for (const entry of branchEntries) {
       if (isTaskId(entry.name)) {
         branches.push(resolved.find(b => b.taskId === entry.name.toUpperCase()));
       } else {
-        const info = branchInfoFromName(entry.name, config);
+        const info = await branchInfoFromName(entry.name, config, { proposals });
         if (info) {
           if (!catalog.has(info.branchName)) {
             info.missingReason = await describeMissingBranch(info, branchNames, config.git.branchPrefix, sourceMode);
@@ -298,7 +300,12 @@ async function runRelease(options = {}) {
       }
     }
 
-    branches = selectedBranches.map(branch => branchInfoFromName(branch, config)).filter(Boolean);
+    const proposals = proposeTaskIds(selectedBranches, config.git.branchPrefix);
+    branches = [];
+    for (const branch of selectedBranches) {
+      const info = await branchInfoFromName(branch, config, { proposals });
+      if (info) branches.push(info);
+    }
   }
 
   // Decide which ref each branch is released from: the local branch or origin's copy
@@ -374,7 +381,7 @@ async function runRelease(options = {}) {
       const { taskId } = branchInfo;
       answers.setTask(taskId);
       const stagingBranch = config.git.stagingBranch;
-      const expectedBranch = buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix);
+      const expectedBranch = releaseBranchFor(branchInfo, config.git.branchPrefix);
       let createdBranch = null;
 
       if (branchInfo.missingReason) {
@@ -509,7 +516,7 @@ async function runRelease(options = {}) {
           if (!accepted) return null;
 
           await discardReleaseBranch(createdBranch, base || stagingBranch);
-          const fresh = await createReleaseBranch(branchInfo.branchName, stagingBranch, config.git.branchPrefix, { baseBranch: base });
+          const fresh = await createReleaseBranch(branchInfo.branchName, stagingBranch, config.git.branchPrefix, { baseBranch: base, releaseName: expectedBranch });
           if (!fresh.success) {
             throw new GitError(`Could not recreate ${fresh.branch} for the snapshot: ${fresh.reason}`);
           }
@@ -645,7 +652,7 @@ async function runRelease(options = {}) {
             branchInfo.branchName,
             stagingBranch,
             config.git.branchPrefix,
-            { baseBranch: base }
+            { baseBranch: base, releaseName: expectedBranch }
           );
 
           if (!releaseBranch.success) {
@@ -1483,16 +1490,6 @@ async function describeMissingBranch({ branchName, taskId }, branchNames, branch
     ? ` Branches ${location} for ${taskId}: ${similar.join(', ')}`
     : ` No branch ${location} matches ${taskId}.`;
   return `Branch ${branchName} not found ${location}.${hint}`;
-}
-
-// Builds branch info from a full branch name, extracting its task ID; null (with a warning) if none.
-function branchInfoFromName(branchName, config) {
-  const taskId = extractTaskIdFromBranch(branchName, config.git.branchPrefix);
-  if (!taskId) {
-    logger.warn(`Could not extract a task ID from ${branchName} — skipping it`);
-    return null;
-  }
-  return { taskId, description: describeBranch(branchName, config.git.branchPrefix), branchName };
 }
 
 module.exports = { runRelease };

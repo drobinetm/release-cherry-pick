@@ -17,6 +17,16 @@ function buildReleaseBranchName(sourceBranch, branchPrefix = {}) {
   return `${branchPrefix.release || 'release/'}${name}`;
 }
 
+// Release branch of a branch info. A branch whose name carries no task ID (the ID was given by the
+// user) gets "<release>/<ID>-<branch name with slashes as dashes>", e.g. refactor/reminder-morph under
+// PB-T1468 -> release/PB-T1468-refactor-reminder-morph; otherwise the usual name.
+function releaseBranchFor(branchInfo, branchPrefix = {}) {
+  if (branchInfo.assignedTaskId) {
+    return `${branchPrefix.release || 'release/'}${branchInfo.taskId}-${branchInfo.branchName.replace(/\/+/g, '-')}`;
+  }
+  return buildReleaseBranchName(branchInfo.branchName, branchPrefix);
+}
+
 // Fails fast, with an actionable message, when the staging branch can't be used as the base:
 // createReleaseBranch checks it out and pulls it from origin, so it must exist on origin (a local
 // copy alone isn't enough: the pull would fail with a raw git error).
@@ -42,8 +52,8 @@ async function assertStagingBranchExists(stagingBranch) {
 
 // `baseBranch` (a local release branch of a dependency) stacks the new release branch on top of it
 // instead of on staging: the task builds on work that isn't on staging yet.
-async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', branchPrefix = {}, { baseBranch = null } = {}) {
-  const releaseBranchName = buildReleaseBranchName(sourceBranch, branchPrefix);
+async function createReleaseBranch(sourceBranch, stagingBranch = 'staging', branchPrefix = {}, { baseBranch = null, releaseName = null } = {}) {
+  const releaseBranchName = releaseName || buildReleaseBranchName(sourceBranch, branchPrefix);
 
   logger.info(`Creating release branch: ${releaseBranchName}`);
 
@@ -150,6 +160,7 @@ async function pushBranch(branchName) {
 
 module.exports = {
   buildReleaseBranchName,
+  releaseBranchFor,
   assertStagingBranchExists,
   discardReleaseBranch,
   createReleaseBranch,

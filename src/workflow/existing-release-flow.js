@@ -4,7 +4,7 @@ const inquirer = require('inquirer');
 const logger = require('../utils/logger');
 const { findReleaseBranchesForTask } = require('../git/existing-release');
 const gitlabClient = require('../gitlab/client');
-const { buildReleaseBranchName } = require('../git/release-branch');
+const { releaseBranchFor } = require('../git/release-branch');
 
 const prompts = {
   // choices: [{ name, value }] with values 'abort' | 'continue' | 'use:<branch>'
@@ -52,7 +52,7 @@ async function checkExistingRelease({ branchInfo, config, git, mode = 'ask', ask
   }
 
   // A branch with the very name this run would create can't be a base: it would clash with it
-  const derived = buildReleaseBranchName(branchInfo.branchName, config.git.branchPrefix);
+  const derived = releaseBranchFor(branchInfo, config.git.branchPrefix);
   const choices = [{ name: 'Stop: it is already being released (nothing is created)', value: 'abort' }];
   for (const branch of branches.filter(name => name !== derived)) {
     choices.push({ name: `Use origin/${branch} as the base: stack this release on it`, value: `use:${branch}` });

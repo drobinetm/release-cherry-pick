@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- A branch given to `-b` whose name has no task ID (e.g. `refactor/reminder-morph`) is no longer skipped: the tool asks for the task ID to release it under, proposing the IDs of the rest of the run (`taskIdForBranch`, answer key `taskIdForBranch@<branch>`; empty skips it). Its release branch is `release/<ID>-<branch name with slashes as dashes>`, e.g. `release/PB-T1468-refactor-reminder-morph`.
+
 ## [1.3.0] - 2026-12-13
 
 ### Changed
