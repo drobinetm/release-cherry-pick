@@ -32,9 +32,10 @@
       "enum": [
         "resolve",
         "decide",
-        "retry"
+        "retry",
+        "verify"
       ],
-      "description": "retry: a rejected answer is being asked again (see retry)."
+      "description": "retry: a rejected answer is being asked again (see retry). verify: a deterministic check flagged something and the agent says whether it is real (the answer is a verdict list, see verify-response.schema.json)."
     },
     "task": {
       "type": [
@@ -109,8 +110,18 @@
         "investigation": {
           "type": "string"
         },
+        "arbiter": {
+          "type": "string"
+        },
         "orphanHunks": {
           "type": "object"
+        },
+        "findings": {
+          "type": "array",
+          "description": "Only for kind verify: what the deterministic check flagged ({ id, kind, file, detail, excerpt }).",
+          "items": {
+            "type": "object"
+          }
         }
       }
     },

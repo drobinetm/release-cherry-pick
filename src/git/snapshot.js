@@ -6,6 +6,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { loadRange, equivalentOnBase } = require('./closure');
 const { readBlob, findOrphanHunks, describeOrphans } = require('./conflict-context');
+const { describeArbiter } = require('./arbiter-input');
 const { isLockOrGeneratedFile } = require('../ai/conflict-result');
 const { GitError } = require('../utils/errors');
 
@@ -84,7 +85,7 @@ async function changedFiles(git, hash) {
 // the AI step for files that cannot be merged cleanly and returns { entry } | { stop } (see
 // resolveFileWithAi), or is null when the AI is not authorized.
 // Returns { success, files: [{ path, action }], wiring: [path], aiEntries, reason, stop }.
-async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, selected, closure = null, resolveFile = null }) {
+async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, selected, closure = null, resolveFile = null, arbiterBranch = null }) {
   const range = await loadRange(git, sourceRef, stagingBranch);
   const equivalent = await equivalentOnBase(git, sourceRef, stagingBranch);
   const selectedHashes = new Set(selected.map(commit => commit.hash));
@@ -178,6 +179,7 @@ async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseB
           followingCommits: '(none)',
           taskClosure: subjects,
           commitsAlreadyOnBase: onBase,
+          arbiter: await describeArbiter({ git, branch: arbiterBranch, filePath: item.file, ours: item.release, base: item.baseContent === undefined ? null : item.baseContent, theirs: item.synthetic }),
           conventions: ''
         }
       };

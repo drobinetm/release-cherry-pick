@@ -7,6 +7,8 @@ const path = require('path');
 // from git while the cherry-pick is in progress, plus the deterministic pre-checks (missing
 // symbols, orphan hunks). No AI involved here; `git` is injected so tests can use a temp repo.
 
+const { describeArbiter } = require('./arbiter-input');
+
 const CONFLICT_TYPES = {
   UU: 'content (both modified)',
   AA: 'both added',
@@ -102,6 +104,31 @@ function findOrphanHunks(delta, ours) {
     }
   }
   return { total: hunks.length, orphans };
+}
+
+// Lines that say nothing about a change: braces, closers, comment fences, very short ones
+const isTrivialLine = (line) => line.length < 4 || /^[{}();,[\]*/]+$/.test(line);
+
+// Whether the commit's change is already in OURS (the release branch): every meaningful line the delta ADDS is there and no
+// meaningful line it REMOVES is still there. Used when every hunk is orphan: that is not a dependency when the code the
+// commit adds is already on the release, only that its surroundings changed since (it is superseded, not blocked).
+// Returns { applied, added, removed, missingAdded, keptRemoved }; applied is false when the delta changes nothing meaningful.
+function deltaAlreadyApplied(delta, ours) {
+  if (typeof ours !== 'string') return { applied: false, added: 0, removed: 0, missingAdded: [], keptRemoved: [] };
+  const lines = String(delta || '').split('\n');
+  const meaningful = (prefix) => lines
+    .filter(line => line.startsWith(prefix) && !line.startsWith(prefix.repeat(3)))
+    .map(line => normalize(line.slice(1)))
+    .filter(line => line !== '' && !isTrivialLine(line));
+  const added = meaningful('+');
+  const removed = meaningful('-');
+  const present = new Set(ours.split('\n').map(normalize));
+  const missingAdded = added.filter(line => !present.has(line));
+  const keptRemoved = removed.filter(line => present.has(line));
+  return {
+    applied: added.length + removed.length > 0 && missingAdded.length === 0 && keptRemoved.length === 0,
+    added: added.length, removed: removed.length, missingAdded, keptRemoved
+  };
 }
 
 function describeOrphans({ total, orphans }) {
@@ -277,7 +304,7 @@ const isBinary = (text) => typeof text === 'string' && text.includes('\0');
 
 // Values for every placeholder of the conflict prompt, for one file of the commit being applied
 // (`commits[index]`), plus the data the caller needs to decide (`ours`, `checks`).
-async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure = null }) {
+async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure = null, arbiterBranch = null }) {
   const commit = commits[index];
   const hash = commit.hash;
   const [ours, theirs, delta, fullMessage] = await Promise.all([
@@ -298,6 +325,7 @@ async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index
 
   const orphan = findOrphanHunks(delta, ours);
   const symbols = await findMissingSymbols(git, { delta, commitHash: hash });
+  const arbiter = await describeArbiter({ git, branch: arbiterBranch, filePath: file.path, ours, base: arbiterBranch ? await readBlob(git, `${hash}^`, file.path) : null, theirs });
 
   return {
     ours,
@@ -323,6 +351,7 @@ async function buildConflictInput({ git, cwd, taskId, baseBranch, commits, index
       followingCommits: following.length > 0 ? following.join('\n') : '(none)',
       taskClosure: describeTaskClosure(closure, commits),
       commitsAlreadyOnBase: describeAlreadyOnBase(closure),
+      arbiter,
       conventions: readConventions(cwd)
     }
   };
@@ -335,6 +364,7 @@ module.exports = {
   isBinary,
   parseHunks,
   findOrphanHunks,
+  deltaAlreadyApplied,
   describeOrphans,
   extractClassReferences,
   readPsr4Map,

@@ -51,7 +51,8 @@
           "enum": [
             "resolve",
             "decide",
-            "retry"
+            "retry",
+            "verify"
           ]
         },
         "file": {

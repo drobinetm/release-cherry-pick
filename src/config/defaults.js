@@ -78,6 +78,15 @@ const defaultConfig = {
     // A file is "owned" by the task when a selected commit adds it, or at least this % of the commits
     // touching it are already selected; only owned files recruit untagged commits
     closureOwnedPercent: 50,
+    // Use `arbiterBranch` (develop) as the arbiter of every conflict: for each conflicted file the tool
+    // checks what that branch holds (compared by content) and hands the result to whoever resolves it
+    // (the AI provider or the invoking agent). Also --arbiter / --no-arbiter.
+    // When every hunk of a file is orphan (its surroundings changed on the release) but nothing the commit references is missing,
+    // hand the file to whoever resolves it (the AI or the invoking agent) instead of stopping with "needs a dependency": it can
+    // tell a real dependency from code that only moved. Also --orphan-to-resolver / --no-orphan-to-resolver.
+    orphanToResolver: false,
+    useArbiter: false,
+    arbiterBranch: 'develop',
     branches: []
   }
 };

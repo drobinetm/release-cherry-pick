@@ -98,7 +98,8 @@ test('what the tool really writes conforms to the schemas: request, state, run, 
     assert.deepEqual(conforms(STATE_SCHEMA, readJson(path.join(dir, 'state.json'))), []);
     assert.deepEqual(conforms(RUN_SCHEMA, readJson(path.join(dir, 'run.json'))), []);
     const request = readJson(path.join(dir, 'request-1.json'));
-    assert.deepEqual(Object.keys(request.input).sort(), Object.keys(REQUEST_SCHEMA.properties.input.properties).sort());
+    // "findings" is only written for a request of kind verify
+    assert.deepEqual(Object.keys(request.input).sort(), Object.keys(REQUEST_SCHEMA.properties.input.properties).filter(key => key !== 'findings').sort());
     assert.deepEqual(conforms(RESPONSE_SCHEMA, JSON.parse(answers.resolved('a.conf', 'alpha=staging+task\n'))), []);
 
     // the events of a run

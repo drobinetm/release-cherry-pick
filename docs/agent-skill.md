@@ -14,6 +14,8 @@ When the user gives a **file with the tasks** (one "TASK-ID: description" per li
 
 The flow the skill runs: `release-cherry-pick release -b <TASK> --plan --json` (read-only) → an answers file → `release-cherry-pick release -b <TASK> --ai-mode host --json --answers <file> --host-agent <name>` in the background → the agent answers each `request-<n>.json` with a `response-<n>.json`. Nothing is pushed without `--push`. Before releasing, the plan checks what the task's hunks need: a class, a Blade component or view, or a config file that is not on the base and that only other commits of the source branch add (for example a base refactor the task was built on). When something is missing the plan lists it under `prerequisites` (who introduced it, the branches that carry it, a release that already carries it) and the real run stops with the task BLOCKED before creating anything, telling you what to release first; `--answers` `prerequisites@TASK` = `include` takes the providing files along. Full contract: [`docs/host-mode.md`](host-mode.md).
 
+When `release.useArbiter` is true in the repository's config (`release-cherry-pick config --show`), the skill runs `release-cherry-pick arbiter -b <branch>` in the plan and uses the `arbiter` field of every request (the tool fills it in) before it decides a region: see [Develop as the arbiter of conflicts](configuration.md#develop-as-the-arbiter-of-conflicts).
+
 See also [host-mode.md](host-mode.md) for the complete contract.
 
 [← Back to the documentation index](README.md)

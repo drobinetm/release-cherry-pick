@@ -6,6 +6,20 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- Develop as the arbiter of every conflict, configurable: `release.useArbiter` (default `false`, asked by `config --init`) and `release.arbiterBranch` (default `develop`). When it is on, the conflict handed to the AI provider or the invoking agent carries what that branch holds for each conflict region (the `ARBITER` block of the prompt, the `arbiter` field of a host request) in the commit-by-commit, ownership and snapshot strategies. `release --arbiter`, `--no-arbiter` and `--arbiter-branch <branch>` override it for a run, and the `arbiter` command takes its default branch from the config.
+- A "To review" list in the summary of every release (console, `release-summary.md` and the `review` field of each `summary` result): the files and branches to look at for possible inconsistencies or errors, each with the reason. It covers files written or dropped by the AI or the agent (confidence, assumptions, what was left out, whether the arbiter confirmed it), files kept as the release has them, files that differ from the source, pending conflicts, the blocking file of a BLOCKED, commits skipped as already applied, and the branches: the release, those it is stacked on, the source and the arbiter.
+- The checks the tool runs on its own (reference check and tree parity check) no longer block a release by themselves: what they flag goes first to the AI or the invoking agent as a request of `kind: verify` (schema `verify-response.schema.json`, one verdict per finding: `real` or `false_positive` with a reason). A false positive is dismissed and stays in the summary's review list; with no verdict, no AI or on any failure the finding stays real, as before.
+- The agent skill uses the arbiter whenever the config enables it, and checks its answers before sending them: OURS is searched for what an answer adds (no duplicates), a syntax check runs, and the result is compared with THEIRS.
+
+- `release.orphanToResolver` (default `false`, asked by `config --init`) and `release --orphan-to-resolver` / `--no-orphan-to-resolver`: a file whose every hunk is orphan but that references nothing missing is handed to the AI or the invoking agent instead of stopping the task with "needs a dependency" before anyone sees it (a real dependency can still be answered as `needs_dependency`; something missing still stops). The agent skill always passes the flag and says how to judge those requests.
+
+### Fixed
+
+- The check that the included files do not reference code missing on the release no longer reads views and components named inside Blade (`{{-- --}}`) or HTML comments, nor names ending in a dot or a dash (`<x-transactions.*>` in a staging note blocked a release as "component transactions. is missing").
+- A file whose every hunk is orphan (its surrounding code changed on the release branch) is no longer reported as a missing dependency and BLOCKED when the release already has everything the commit adds: the file is kept as it is (`already_applied`), no AI call is made, and the commit is skipped if nothing is left to apply.
+
 ## [1.8.0] - 2026-12-13
 
 ### Added

@@ -13,6 +13,12 @@ const VIEW_PATTERNS = [
 ];
 const CONFIG_PATTERN = /\bconfig\s*\(\s*['"]([A-Za-z_][\w-]*)(?:\.[\w.-]*)?['"]/g;
 
+// Blade ({{-- --}}) and HTML (<!-- -->) comments are not rendered: a view or component named inside one (for example a note that says
+// "the front uses <x-transactions.*>") is not a reference
+function stripTemplateComments(content) {
+  return String(content).replace(/\{\{--[\s\S]*?--\}\}/g, '').replace(/<!--[\s\S]*?-->/g, '');
+}
+
 function isTemplateOrPhp(filePath) {
   return /\.php$/i.test(filePath);
 }
@@ -21,8 +27,9 @@ function isTemplateOrPhp(filePath) {
 // that live outside the project tree and are not checked.
 function extractViewReferences(content) {
   const names = new Set();
+  const visible = stripTemplateComments(content);
   for (const pattern of VIEW_PATTERNS) {
-    for (const match of content.matchAll(pattern)) {
+    for (const match of visible.matchAll(pattern)) {
       if (!match[1].includes('::')) names.add(match[1]);
     }
   }
@@ -32,7 +39,8 @@ function extractViewReferences(content) {
 // Blade components: <x-kpi-dashboard.kpi-card> -> a class (app/View/Components/KpiDashboard/KpiCard.php)
 // or an anonymous component view (resources/views/components/kpi-dashboard/kpi-card.blade.php)
 function extractComponentReferences(content) {
-  return [...new Set([...content.matchAll(/<x-([a-z0-9][a-z0-9.-]*)/g)].map(match => match[1]))];
+  // A name ending in a dot or a dash ("transactions.*", "kpi-") is not a component name
+  return [...new Set([...stripTemplateComments(content).matchAll(/<x-([a-z0-9][a-z0-9.-]*)/g)].map(match => match[1]))].filter(name => !/[.-]$/.test(name));
 }
 
 const studly = (segment) => segment.split('-').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('');

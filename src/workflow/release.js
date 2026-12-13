@@ -30,6 +30,8 @@ const { findUnknownColumns, findMigrationsFor } = require('../git/schema-check')
 const { resolveCommitConflicts, resolveFileWithAi, limitsFromConfig, runVerifyCommand } = require('./conflict-resolution');
 const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
+const { resolveArbiterBranch } = require('../git/arbiter-input');
+const { verifyFindings } = require('./verify-findings');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
 const { resolvePrerequisites } = require('./prerequisites-flow');
@@ -348,6 +350,11 @@ async function runRelease(options = {}) {
   // When a series fails (renamed trees, missing intermediate states): apply the final state of the
   // task's files instead? --snapshot yes, --no-snapshot no, else asked once per task
   const snapshotMode = options.snapshot === true ? 'yes' : (options.snapshot === false ? 'no' : 'ask');
+  // The develop arbiter: when on (release.useArbiter, --arbiter), what that branch holds for each conflict region
+  // goes into every conflict handed to the AI or the invoking agent. --no-arbiter turns it off for the run.
+  const arbiterBranch = resolveArbiterBranch(options, config);
+  // --orphan-to-resolver / --no-orphan-to-resolver override release.orphanToResolver for this run (see git/conflict-resolution)
+  if (options.orphanToResolver !== undefined) config.release.orphanToResolver = Boolean(options.orphanToResolver);
   // Default strategy: the unit of selection is the FILE (owned files + only the task's hunks of shared ones).
   // --by-commits (or --no-closure, or -l) keeps the commit-by-commit series
   const defaultStrategy = options.byCommits || options.closure === false || options.listBranches ? 'commits' : 'files';
@@ -366,7 +373,7 @@ async function runRelease(options = {}) {
     return {
       event: 'summary',
       counts: { total: summary.total, procede: summary.procede, noProcede: summary.noProcede, conflict: summary.conflict, skipped: summary.skipped, blocked: summary.blocked, aiResolved: summary.aiResolved },
-      results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes }))
+      results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes, review: result.review }))
     };
   };
   try {
@@ -560,7 +567,7 @@ async function runRelease(options = {}) {
             : null;
           const applied = await applySnapshot({
             git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
-            baseBranch: base || stagingBranch, selected: commits, closure, resolveFile
+            baseBranch: base || stagingBranch, selected: commits, closure, resolveFile, arbiterBranch
           });
           if (!applied.success) {
             logger.warn(`Snapshot failed: ${applied.reason}`);
@@ -771,7 +778,7 @@ async function runRelease(options = {}) {
             if (explained || !(await aiGate.authorized())) return null;
             return resolveCommitConflicts({
               git, cwd: process.cwd(), config, taskId, baseBranch: base || stagingBranch,
-              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure, capabilities: aiGate.capabilities
+              commits: picked, index, complete: aiGate.complete, budget: aiGate.budget, closure, capabilities: aiGate.capabilities, arbiterBranch
             });
           };
           // The AI step shared by every strategy: only when authorized (--ai-resolve / the one-time gate)
@@ -802,7 +809,7 @@ async function runRelease(options = {}) {
               : null;
             const applied = await applyOwnership({
               git, cwd: process.cwd(), sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
-              baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile,
+              baseBranch: base || stagingBranch, ownership: ownershipPlan.ownership, resolveFile, arbiterBranch,
               // resolved files stay on the local branch unless the user said otherwise (--no-keep-on-conflict)
               keepPartial: options.keepOnConflict !== false,
               // the model cannot investigate by itself (or --ai-mode prefetch): the tool does it first and puts the facts in the prompt
@@ -925,6 +932,7 @@ async function runRelease(options = {}) {
                 const symbols = (aiOutcome.missingSymbols || []).join(', ');
                 const reason = `${aiOutcome.reason}${symbols ? `; missing: ${symbols}` : ''}`;
                 logger.warn(`${taskId} is blocked: ${reason}`);
+                if (aiOutcome.file) releaseStatus.addReview(taskId, { files: [{ path: aiOutcome.file, reason: `blocked here: ${aiOutcome.reason}` }] });
                 releaseStatus.markBlocked(taskId, releaseBranch.branch, [], reason);
                 return outcome('BLOCKED', releaseBranch.branch);
               }
@@ -998,6 +1006,38 @@ async function runRelease(options = {}) {
             stagingBranch, selectedHashes: commits.map(commit => commit.hash), aiFiles: listAiFiles(cherryPickResult.aiResolved)
           });
 
+          // The checks above are plain text matching: whoever decides (the AI or the agent) confirms what they flagged before it blocks
+          // (a name inside a comment is not a reference). A dismissed finding stays in the summary's review list with the reason.
+          const sourceRefForVerify = branchInfo.sourceRef || `origin/${branchInfo.branchName}`;
+          const readRelease = async (path) => git.raw(['show', `${releaseBranch.branch}:${path}`]).catch(() => '');
+          if (parity.missingReferences.length > 0) {
+            const verified = await verifyFindings({
+              gate: aiGate, taskId, step: 'reference check', budget: aiGate.budget, maxCalls: limitsFromConfig(config, aiGate.capabilities).maxCalls,
+              findings: await Promise.all(parity.missingReferences.map(async ref => ({
+                ref, kind: 'missing-reference', file: ref.file, detail: `references ${ref.kind} "${ref.name}", expected at ${ref.expected}, which is not on the release branch`, name: ref.name, content: await readRelease(ref.file)
+              })))
+            });
+            parity.missingReferences = verified.real.map(finding => finding.ref);
+            for (const item of verified.dismissed) {
+              releaseStatus.addReview(taskId, { files: [{ path: item.finding.file, reason: `flagged by the reference check (${item.finding.name}), judged a false positive: ${item.reason}` }] });
+            }
+            if (verified.dismissed.length > 0) releaseStatus.addNote(taskId, `${verified.dismissed.length} finding(s) of the reference check were dismissed as false positives (see the review list)`);
+          }
+          if (parity.unexplained.length > 0) {
+            const verified = await verifyFindings({
+              gate: aiGate, taskId, step: 'tree parity check', budget: aiGate.budget, maxCalls: limitsFromConfig(config, aiGate.capabilities).maxCalls,
+              findings: await Promise.all(parity.unexplained.map(async path => ({
+                kind: 'unexplained-difference', file: path, detail: `the release differs from ${sourceRefForVerify} in this file and the tool found no explanation (hunks may be missing)`,
+                excerpt: (await git.raw(['diff', sourceRefForVerify, releaseBranch.branch, '--', path]).catch(() => '')).slice(0, 1500)
+              })))
+            });
+            parity.unexplained = verified.real.map(finding => finding.file);
+            for (const item of verified.dismissed) {
+              releaseStatus.addReview(taskId, { files: [{ path: item.finding.file, reason: `differs from the source with no automatic explanation, judged fine: ${item.reason}` }] });
+            }
+            if (verified.dismissed.length > 0) releaseStatus.addNote(taskId, `${verified.dismissed.length} unexplained difference(s) from the source were judged fine (see the review list)`);
+          }
+
           if (parity.missingReferences.length > 0) {
             const listing = parity.missingReferences.slice(0, 5).map(ref => `${ref.file} -> ${ref.kind} ${ref.name} (${ref.expected})`).join('; ');
             logger.error(`${taskId}: included files reference things that don't exist on the release branch: ${listing}`);
@@ -1031,6 +1071,7 @@ async function runRelease(options = {}) {
               }
             }
             const where = located.blocked ? located.blocked.reason : (located.analysis ? describePrerequisites(located.analysis, taskId) : '');
+            releaseStatus.addReview(taskId, { files: parity.missingReferences.map(ref => ({ path: ref.file, reason: `references ${ref.kind} ${ref.name}, which is not on the release branch (${ref.expected})` })) });
             releaseStatus.markBlocked(taskId, releaseBranch.branch, located.blocked ? [located.blocked.dependency] : [], `Included files reference missing files: ${listing}${where ? `\n${where}` : ''}`);
             emptyBranches.push(createdBranch);
             unfinishedBranch = null;
@@ -1046,7 +1087,18 @@ async function runRelease(options = {}) {
               return outcome('BLOCKED', releaseBranch.branch);
             }
             releaseStatus.addNote(taskId, decision.note);
+            releaseStatus.addReview(taskId, { files: parity.unexplained.map(path => ({ path, reason: 'differs from the source branch with no explanation (hunks may be missing); you accepted it' })) });
           }
+          // What a person should look at after the run: the source to compare with, the arbiter used, commits skipped as already applied,
+          // and the files that differ from the source for a known reason
+          releaseStatus.addReview(taskId, {
+            branches: [
+              { branch: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, why: 'the source: compare the release with it (the tree parity check ran)' },
+              ...(arbiterBranch ? [{ branch: arbiterBranch, why: 'the arbiter used for the conflicts (its content was compared, nothing was merged from it)' }] : [])
+            ],
+            files: [...parity.explained].map(([path, why]) => ({ path, reason: `differs from the source on purpose: ${why}` })),
+            commits: (cherryPickResult.skipped || []).map(item => ({ hash: item.hash, message: item.message, why: `skipped: ${item.why}` }))
+          });
           if (parity.explained.size > 0) {
             releaseStatus.addNote(taskId, `Release differs from source in ${parity.explained.size} file(s), explained: ${[...parity.explained].slice(0, 5).map(([file, why]) => `${file} (${why})`).join('; ')}${parity.explained.size > 5 ? '; ...' : ''}`);
           }

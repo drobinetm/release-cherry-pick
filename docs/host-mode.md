@@ -66,12 +66,12 @@ A `--host-dir` that already exists must be a **directory of yours that group and
 |---|---|
 | `schema` | Always `release-cherry-pick.host-request/v1`. |
 | `id` | n of the file name. |
-| `kind` | `resolve` (normal), `decide` (a person delegated the decision after `needs_human`: `mode: decisive`) or `retry` (a rejected answer is being asked again). |
+| `kind` | `resolve` (normal), `decide` (a person delegated the decision after `needs_human`: `mode: decisive`) `retry` (a rejected answer is being asked again) or `verify` (a deterministic check flagged something and you say whether it is real, see below). |
 | `task`, `file`, `conflictType` | The task id, the path the answer is for, and a short description of the conflict. |
 | `mode` | `normal`, or `decisive`: the prompt carries `## DELEGATED_DECISION` and a `medium` confidence answer is accepted (see the checks). |
 | `prompt` | **The exact prompt to follow**: a short HOST block first, then the validated conflict prompt verbatim (with `DELEGATED_DECISION`, `HUMAN_ANSWER` and the rejection feedback when they apply). |
 | `promptBody` | The same without the HOST block. |
-| `input` | The INPUT of the prompt as structured data: `oursContent`, `theirsContent`, `conflictedContent`, `commitDelta`, `ownedFiles`, `sharedFiles`, `leftOut`, `missingSymbols`, `anchorCheck`, `knownSymbols`, `followingCommits`, `taskClosure`, `commitsAlreadyOnBase`, `investigation`, `orphanHunks`. |
+| `input` | The INPUT of the prompt as structured data: `oursContent`, `theirsContent`, `conflictedContent`, `commitDelta`, `ownedFiles`, `sharedFiles`, `leftOut`, `missingSymbols`, `anchorCheck`, `knownSymbols`, `followingCommits`, `taskClosure`, `commitsAlreadyOnBase`, `investigation`, `arbiter` (what the arbiter branch holds for each conflict region; "not enabled" unless `release.useArbiter` or `--arbiter`), `orphanHunks`. |
 | `repo` | `worktree` (the release working tree: **do not edit it**), `releaseBranch`, `baseRef` (e.g. `origin/staging`), `sourceRef` and `sourceTip` (the task's source branch and its commit). Use these refs to investigate with your own tools: `git log -S`, `git show`, `grep`. If you need to run tests, do it in a **separate scratch checkout**. |
 | `outputSchema` | The JSON Schema of the answer (`schemas/response.schema.json`). |
 | `rules` | `Do not edit files in the worktree…` |
@@ -172,8 +172,14 @@ One JSON object per line on stdout, each with `event` and `ts`:
 | `resolved` | An answer arrived (`usable`: right shape; `reused`: from an earlier run), or a file was settled (`source: "ai"`) | `request`, `file`, `action`, `decisive` |
 | `check_failed` | A check refused an answer: `answer shape`, `acceptance rules`, `verify command`, `promised hunks`, `imports` | `file`, `check`, `message`, `retry` |
 | `needs_decision` | A prompt has no answer (exit 3) | `prompt` (`name`, `task`, `type`, `message`, `default`, `choices`), `template` |
-| `summary` | The end of the run | `counts`, `results` (`task`, `branch`, `status`, `mrLink`, `reason`, `conflicts`, `questions`, `partial`, `notes`) |
+| `summary` | The end of the run | `counts`, `results` (`task`, `branch`, `status`, `mrLink`, `reason`, `conflicts`, `questions`, `partial`, `notes`, `review`) |
 | `error` | The run stopped with an error | `code`, `message`, `exitCode` |
+
+Every result of the `summary` event (and the console summary and `release-summary.md`) carries a **`review`**: what a person should look at for possible inconsistencies or errors, always present: `{ branches: [{ branch, why }], files: [{ path, reasons: [...] }], commits: [{ hash, message, why }] }`. Branches: the release branch, the branches it is stacked on, the source to compare it with and the arbiter used. Files: those the AI or the agent wrote or dropped (with confidence, assumptions, what it left out and whether the arbiter confirmed it), files kept as the release has them, files that differ from the source, files with pending conflicts or the reason of a BLOCKED. Commits: those skipped because the release already had what they do. With nothing flagged the section still lists the branch to compare.
+
+### Requests of kind `verify`
+
+The checks the tool runs on its own (the reference check: a view, component or class the included files use that is not on the release; the tree parity check: files that differ from the source with no explanation) are plain text matching and can be wrong. Before they BLOCK a release, what they flagged is sent to you as a request of `kind: verify`: `input.findings` is a list of `{ id, kind, file, detail, excerpt }` (the excerpt is the lines of the file on the release branch around the name, or the diff against the source). Answer with one JSON object `{"verdicts":[{"id":1,"verdict":"real"|"false_positive","reason":"...","evidence":[...]}]}` (schema `verify-response.schema.json`), one verdict per finding. `real` keeps the block; `false_positive` (a name inside a comment or a string, dead code, code that only moved) dismisses it, and the finding and your reason stay in the summary's `review` list. A finding without a verdict, an unusable answer, no agent or the AI call limit reached all count as real: nothing is ever dismissed without a verdict. A verify request counts as one AI call.
 
 A typical host run: `request`, `resolved` (the answer), `resolved` (the file), …, `summary`. A malformed answer: `request`, `check_failed` (`answer shape`), `request` (`retry`), `resolved`…
 
@@ -192,4 +198,4 @@ A long-lived agent does not need `--resume`: run the tool in the background and 
 
 ## Schemas
 
-`schemas/request.schema.json`, `response.schema.json`, `plan.schema.json`, `events.schema.json`, `run.schema.json`, `state.schema.json`. Regenerate with `npm run schemas`; `node scripts/write-schemas.js --check` verifies them.
+`schemas/request.schema.json`, `response.schema.json`, `plan.schema.json`, `events.schema.json`, `run.schema.json`, `state.schema.json`, `verify-response.schema.json`. Regenerate with `npm run schemas`; `node scripts/write-schemas.js --check` verifies them.

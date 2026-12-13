@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release-cherry-pick.verify-response/v1",
+  "title": "release-cherry-pick answer to a verify request",
+  "description": "A deterministic check flagged findings; for each one say whether it is real. real keeps the block, false_positive dismisses it (it stays in the summary review list with your reason).",
+  "type": "object",
+  "required": [
+    "verdicts"
+  ],
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "verdict",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The id of the finding."
+          },
+          "verdict": {
+            "enum": [
+              "real",
+              "false_positive"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, in one or two sentences."
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "tool",
+                "finding"
+              ],
+              "properties": {
+                "tool": {
+                  "type": "string"
+                },
+                "args": {},
+                "finding": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

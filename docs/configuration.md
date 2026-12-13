@@ -69,6 +69,8 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
     "closureMaxDepth": 2,
     "closureHubThreshold": 15,
     "closureOwnedPercent": 50,
+    "useArbiter": false,
+    "arbiterBranch": "develop",
     "verifyCommands": [],
     "branches": []
   }
@@ -76,6 +78,14 @@ Since it can hold secrets (`gitlab.token`, `ai.apiKey`), the configuration is **
 ```
 
 `ai.provider`/`ai.model` are empty by default: with AI enabled and no model saved, `release` asks you to pick a provider and model once and saves them. `ai.baseURL` is empty too, so each provider uses its own API endpoint unless you override it. `config --show` masks `gitlab.token` and `ai.apiKey` (e.g. `glpat-****WxYz`, `sk-ant-****9z8y`), and the wizard hides both while you type them.
+
+### Develop as the arbiter of conflicts
+
+With `release.useArbiter: true` (the wizard asks it; default `false`) every conflicted file is handed to whoever resolves it (the AI provider, or the invoking agent in host mode) together with what `release.arbiterBranch` (default `develop`) holds for each conflict region, compared by content (the same read-only check as `release-cherry-pick arbiter`): where develop has what both sides did, its text is the resolution; where it lacks one side, the answer is `needs_human` with what was found. The report is the `ARBITER` block of the prompt and the `arbiter` field of a host request's `input`. `release --arbiter` / `--no-arbiter` turn it on or off for one run and `--arbiter-branch <branch>` picks another branch (it implies `--arbiter`). A branch that does not exist, or a file that is not on it, only means no evidence. The `arbiter` command takes its default branch from `release.arbiterBranch` too.
+
+### Orphan hunks: stop or let the resolver decide
+
+When every hunk of a conflicted file edits code that is no longer on the release branch (its surroundings were rewritten), the tool normally stops the task with "needs a dependency" without asking anyone. With `release.orphanToResolver: true` (default `false`; asked by `config --init`; `release --orphan-to-resolver` / `--no-orphan-to-resolver` for one run) a file that references nothing missing (no class, file or constant the commit needs is absent) is handed to the AI provider or the invoking agent instead, which can tell a real dependency from code that only moved and can still answer `needs_dependency`. A file that does reference something missing still stops. The skill always passes `--orphan-to-resolver`.
 
 ### Keeping secrets out of the config file
 

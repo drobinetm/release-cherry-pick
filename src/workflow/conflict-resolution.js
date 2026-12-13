@@ -16,7 +16,8 @@ const {
   isLockOrGeneratedFile,
   isSecretFile
 } = require('../ai/conflict-result');
-const { listUnmergedFiles, buildConflictInput, isBinary } = require('../git/conflict-context');
+const { listUnmergedFiles, buildConflictInput, isBinary, deltaAlreadyApplied } = require('../git/conflict-context');
+const { summariseArbiter } = require('../git/arbiter-input');
 
 // The defaults live in config/defaults.js only
 const DEFAULT_LIMITS = (() => {
@@ -35,6 +36,7 @@ function limitsFromConfig(config, capabilities = null) {
     maxFileBytes: explicit ? Math.min(explicit, budgets.maxFileBytes) : budgets.maxFileBytes,
     maxCalls: Number.isInteger(ai.maxConflictCalls) ? ai.maxConflictCalls : DEFAULT_LIMITS.maxCalls,
     maxDecisiveCalls: Number.isInteger(ai.maxDecisiveCalls) ? ai.maxDecisiveCalls : DEFAULT_LIMITS.maxDecisiveCalls,
+    orphanToResolver: Boolean(config && config.release && config.release.orphanToResolver),
     budgets
   };
 }
@@ -135,7 +137,30 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
   // Every hunk edits a place that isn't on the release branch: the commit builds on unreleased
   // work, which is a dependency, not something to guess around (no AI call needed)
   const { orphan, missing } = input.checks;
-  if (orphan.total > 0 && orphan.orphans.length === orphan.total) {
+  // With release.orphanToResolver, a file whose every hunk is orphan but that references nothing that is missing goes to the
+  // resolver (AI or agent), which can tell a real dependency from code that only moved; the prompt still lets it answer needs_dependency
+  const handToResolver = Boolean(limits.orphanToResolver) && missing.length === 0;
+  if (orphan.total > 0 && orphan.orphans.length === orphan.total && !handToResolver) {
+    // ...unless the release already carries what the commit adds: then the commit is superseded, not blocked on anything
+    const applied = deltaAlreadyApplied(input.delta, input.ours);
+    if (applied.applied) {
+      await git.raw(['checkout', '--ours', '--', file.path]);
+      await git.raw(['add', '--', file.path]);
+      events.emit({ event: 'resolved', file: file.path, action: 'already_applied', source: 'tool' });
+      logger.info(`${label}: the release already has everything the commit adds (${applied.added} line(s) added, ${applied.removed} removed): kept as it is`);
+      return {
+        entry: {
+          path: file.path,
+          action: 'already_applied',
+          report: {
+            confidence: 'high',
+            keptFromOurs: 'the whole file: the release branch already carries what the commit adds',
+            carriedFromCommit: 'nothing: its meaningful changes are already on the release',
+            evidence: [{ tool: 'tool', args: '', finding: `all ${applied.added} meaningful added line(s) of the delta are in OURS and none of its ${applied.removed} removed line(s) is; every hunk anchor is missing because the surroundings changed` }]
+          }
+        }
+      };
+    }
     return {
       stop: {
         resolved: false,
@@ -225,7 +250,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
 
   if (verdict.action === 'drop') {
     await git.raw(['rm', '-f', '--', file.path]);
-    return { entry: { path: file.path, action: 'drop', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive } };
+    return { entry: { path: file.path, action: 'drop', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive, arbiter: summariseArbiter(input.values && input.values.arbiter) } };
   }
 
   fs.writeFileSync(target, verdict.content, 'utf8');
@@ -238,7 +263,7 @@ async function resolveFileWithAi({ git, cwd, filePath, input, complete, budget, 
     }
   }
   events.emit({ event: 'resolved', file: file.path, action: 'write', source: 'ai', decisive: Boolean(decisive) });
-  return { entry: { path: file.path, action: 'write', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive } };
+  return { entry: { path: file.path, action: 'write', report: { ...verdict.report, toolCalls: summariseCalls(toolCalls) }, decisive, arbiter: summariseArbiter(input.values && input.values.arbiter) } };
 }
 
 // What the toolbox actually ran for this file (not what the model says it ran): [{ tool, args, finding }]
@@ -255,7 +280,7 @@ function summariseCalls(calls) {
 // Returns { resolved: true, files: [{ path, action, report? }] }, or
 //   { resolved: false, kind: 'needs_human', reason, questions, files }
 //   { resolved: false, kind: 'needs_dependency', reason, missingSymbols, orphan, files }
-async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget, closure = null, capabilities = null }) {
+async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, commits, index, complete, budget, closure = null, capabilities = null, arbiterBranch = null }) {
   const limits = limitsFromConfig(config, capabilities);
   const verifyCommands = (config && config.release && config.release.verifyCommands) || [];
   const done = [];
@@ -288,7 +313,7 @@ async function resolveCommitConflicts({ git, cwd, config, taskId, baseBranch, co
       continue;
     }
 
-    const input = await buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure });
+    const input = await buildConflictInput({ git, cwd, taskId, baseBranch, commits, index, file, closure, arbiterBranch });
     const outcome = await resolveFileWithAi({ git, cwd, filePath: file.path, input, complete, budget, limits, verifyCommands, done, what: commits[index].hash.slice(0, 8) });
     if (outcome.stop) return outcome.stop;
     done.push(outcome.entry);

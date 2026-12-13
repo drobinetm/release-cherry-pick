@@ -2,6 +2,7 @@
 
 const logger = require('../utils/logger');
 const { listAiFiles } = require('../report/ai-report');
+const { buildReviewList, formatReviewLines } = require('../report/review-list');
 
 const STATUS_ICONS = { PROCEDE: '✓', 'RESOLVED-BY-AI': '✎', CONFLICT: '⚠', SKIPPED: '·', BLOCKED: '⛔' };
 
@@ -24,6 +25,17 @@ class ReleaseStatus {
     this.results = [];
     // Warnings recorded while a task is processed, attached to its result when it's marked
     this.pendingNotes = new Map();
+    // What a person should look at, collected while a task is processed: { files, branches, commits } (see report/review-list.js)
+    this.pendingReview = new Map();
+  }
+
+  // Something to review for the task: { files: [{ path, reason }], branches: [{ branch, why }], commits: [{ hash, message, why }] }
+  addReview(taskId, item = {}) {
+    const current = this.pendingReview.get(taskId) || { files: [], branches: [], commits: [] };
+    current.files.push(...(item.files || []));
+    current.branches.push(...(item.branches || []));
+    current.commits.push(...(item.commits || []));
+    this.pendingReview.set(taskId, current);
   }
 
   // e.g. commits that mention the task ID without following the "[TASK-ID] ..." convention
@@ -52,9 +64,15 @@ class ReleaseStatus {
       // Commits whose conflicts were resolved on the release branch by the AI: [{ commit, message, files }]
       aiResolved: details.aiResolved || [],
       notes: this.pendingNotes.get(taskId) || [],
+      // The files and branches to look at for possible inconsistencies or errors, with the reason of each (always present)
+      review: buildReviewList({
+        branch, status, dependsOn: details.dependsOn || [], aiResolved: details.aiResolved || [], conflicts: details.conflicts || [],
+        extra: this.pendingReview.get(taskId) || {}
+      }),
       timestamp: new Date().toISOString()
     });
     this.pendingNotes.delete(taskId);
+    this.pendingReview.delete(taskId);
   }
 
   markProcede(taskId, branch, mrLink = null, dependsOn = []) {
@@ -177,6 +195,10 @@ class ReleaseStatus {
 
       for (const note of result.notes) {
         console.log(`  ⚠ ${note}`);
+      }
+
+      for (const line of formatReviewLines(result.review)) {
+        console.log(line);
       }
     }
 

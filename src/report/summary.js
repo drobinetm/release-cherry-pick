@@ -29,7 +29,8 @@ function generateSummary(releaseStatus, outputPath = null) {
       needsHuman: r.needsHuman,
       questions: r.questions,
       aiResolved: r.aiResolved,
-      notes: r.notes
+      notes: r.notes,
+      review: r.review
     }))
   };
 
@@ -102,6 +103,16 @@ function generateMarkdownSummary(releaseStatus) {
 
     for (const note of result.notes || []) {
       markdown += `- ⚠️ ${note}\n`;
+    }
+
+    // The files and branches to look at for possible inconsistencies or errors (always listed)
+    if (result.review) {
+      const review = result.review;
+      const flagged = review.files.length + review.commits.length > 0;
+      markdown += `- **To review${flagged ? ':' : ' — no file was flagged by the tool; compare the branch with its source anyway:'}**\n`;
+      for (const item of review.branches) markdown += `  - branch \`${item.branch}\` — ${item.why}\n`;
+      for (const file of review.files) markdown += `  - file \`${file.path}\` — ${file.reasons.join('; ')}\n`;
+      for (const commit of review.commits) markdown += `  - commit \`${commit.hash.slice(0, 8)}\` ${commit.message} — ${commit.why}\n`;
     }
 
     markdown += `\n`;

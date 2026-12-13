@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const logger = require('../utils/logger');
 const { ConfigError } = require('../utils/errors');
-const { REQUEST_SCHEMA_ID, RESPONSE_SCHEMA, validateHostAnswer } = require('./host-schemas');
+const { REQUEST_SCHEMA_ID, RESPONSE_SCHEMA, VERIFY_RESPONSE_SCHEMA, validateHostAnswer } = require('./host-schemas');
 
 // HOST MODE. The AI of the tool is the agent that invoked it (Claude Code, OpenCode, Codex, Cursor...): for every AI decision
 // the tool writes request-<n>.json in a run directory and waits for response-<n>.json. A malformed answer gets
@@ -88,8 +88,10 @@ function structuredInput(input) {
     oursContent: values.oursContent || '', theirsContent: values.theirsContent || '', conflictedContent: values.conflictedContent || '', commitDelta: values.commitDelta || '',
     ownedFiles: values.ownedFiles || '', sharedFiles: values.sharedFiles || '', leftOut: values.leftOut || '', missingSymbols: values.missingSymbols || '',
     anchorCheck: values.anchorCheck || '', knownSymbols: values.knownSymbols || '', followingCommits: values.followingCommits || '', taskClosure: values.taskClosure || '',
-    commitsAlreadyOnBase: values.commitsAlreadyOnBase || '', investigation: values.investigation || '',
-    orphanHunks: (input && input.checks && input.checks.orphan) || { total: 0, orphans: [] }
+    commitsAlreadyOnBase: values.commitsAlreadyOnBase || '', investigation: values.investigation || '', arbiter: values.arbiter || '',
+    orphanHunks: (input && input.checks && input.checks.orphan) || { total: 0, orphans: [] },
+    // Only for a request of kind verify
+    ...(input && Array.isArray(input.findings) ? { findings: input.findings } : {})
   };
 }
 
@@ -133,7 +135,7 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
       mode: meta.mode || 'normal',
       input: structuredInput(meta.input),
       repo: { worktree: context.worktree, releaseBranch: context.releaseBranch, baseRef: context.baseRef, sourceRef: context.sourceRef, sourceTip: context.sourceTip },
-      outputSchema: RESPONSE_SCHEMA,
+      outputSchema: meta.kind === 'verify' ? VERIFY_RESPONSE_SCHEMA : RESPONSE_SCHEMA,
       rules: HOST_RULES,
       limits: { ...(meta.limits || {}), waitSeconds }
     };
@@ -154,7 +156,7 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
         const earlier = JSON.parse(fs.readFileSync(file(requestName), 'utf8'));
         if (sha(earlier.promptBody) === sha(prompt)) {
           const text = fs.readFileSync(file(responseName), 'utf8');
-          if (!validateHostAnswer(text)) {
+          if (!validateHostAnswer(text, base.kind)) {
             logger.info(`host: request ${n} (${base.file}) was answered before: reusing response-${n}.json`);
             emit({ event: 'resolved', request: n, file: base.file, reused: true });
             return text;
@@ -172,7 +174,7 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
 
     let text = await waitFor(responseName, n);
     for (let k = 1; k <= MAX_RETRIES; k++) {
-      const error = validateHostAnswer(text);
+      const error = validateHostAnswer(text, base.kind);
       if (!error) break;
       emit({ event: 'check_failed', request: n, file: base.file, check: 'answer shape', message: error, retry: k });
       logger.warn(`host: the answer to request ${n} is not usable (${error}); asking again (${k}/${MAX_RETRIES})`);
@@ -182,7 +184,7 @@ function createHostChannel({ runDir, runId = null, waitSeconds = DEFAULT_WAIT_SE
       emit({ event: 'request', request: n, kind: 'retry', file: base.file, retry: k, requestFile: file(name), responseFile: file(answerName) });
       text = await waitFor(answerName, n);
     }
-    emit({ event: 'resolved', request: n, file: base.file, usable: !validateHostAnswer(text) });
+    emit({ event: 'resolved', request: n, file: base.file, usable: !validateHostAnswer(text, base.kind) });
     return text;
   }
 

@@ -22,7 +22,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
 
     if (commits.length === 0) {
       logger.warn(`No commits tagged "[${taskId}]" found on ${sourceBranch} that aren't already on ${baseBranch || 'the base branch'}`);
-      return { success: true, commitsCherryPicked: 0, commitsAlreadyApplied: 0, conflicts: [], commits: [], aiResolved: [] };
+      return { success: true, commitsCherryPicked: 0, commitsAlreadyApplied: 0, skipped: [], conflicts: [], commits: [], aiResolved: [] };
     }
 
     logger.info(`Found ${commits.length} commits to cherry-pick`);
@@ -31,6 +31,8 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
     let pickedCount = 0;
     let emptyCount = 0;
     const aiResolved = [];
+    // Commits that were not applied because the release already has what they do: they are listed in the summary for review
+    const skipped = [];
 
     for (const [index, commit] of commits.entries()) {
       try {
@@ -48,6 +50,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
           logger.warn(`Commit ${commit.hash} is already applied (empty diff) — skipping: ${commit.message.substring(0, 60)}`);
           await git.raw(['cherry-pick', '--skip']);
           emptyCount++;
+          skipped.push({ hash: commit.hash, message: commit.message, why: 'applied cleanly but changed nothing: already on the release' });
         } else if (error.message.includes('CONFLICT') || conflictedFiles.length > 0) {
           logger.error(`Conflict detected in commit: ${commit.hash}`);
 
@@ -61,6 +64,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
                 const outcome = await finishResolvedCommit();
                 if (outcome === 'skipped') {
                   emptyCount++;
+                  skipped.push({ hash: commit.hash, message: commit.message, why: 'became empty after the conflict resolution: already on the release' });
                   logger.warn(`Commit ${commit.hash.slice(0, 8)} became empty after the resolution — skipped`);
                 } else {
                   pickedCount++;
@@ -98,6 +102,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
       success: conflicts.length === 0,
       commitsCherryPicked: pickedCount,
       commitsAlreadyApplied: emptyCount,
+      skipped,
       conflicts,
       aiResolved,
       commits: conflicts.length === 0 ? commits : []

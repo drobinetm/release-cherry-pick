@@ -43,6 +43,11 @@ program
   .option('--base <branch>', 'Stack every release of this run on this existing release branch on origin (its MR targets it and says "Depends on") instead of on staging')
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
+  .option('--orphan-to-resolver', 'When every hunk of a file edits code that is not on the release but nothing the commit references is missing, hand the file to the AI/agent instead of stopping with "needs a dependency". On by default when release.orphanToResolver is true')
+  .option('--no-orphan-to-resolver', 'Stop with "needs a dependency" for such a file, even when release.orphanToResolver is true')
+  .option('--arbiter', 'Use the arbiter branch (release.arbiterBranch, develop) in every conflict: what it holds for each conflict region is given to whoever resolves it. On by default when release.useArbiter is true')
+  .option('--no-arbiter', 'Do not use the arbiter branch in this run, even when release.useArbiter is true')
+  .option('--arbiter-branch <branch>', 'The branch used as arbiter in this run (default: release.arbiterBranch, develop); implies --arbiter')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
   .option('--resume <runId>', 'Host mode: start again the release of an earlier host run (its id, or its directory) from where it stopped: the requests already answered are reused. The other options are the ones it was started with (only --host-wait, --host-agent, --json and --push can change)')
   .option('--answers <file>', 'Answer every prompt from a JSON file ({ "<prompt name>": value, "<prompt name>@<TASK-ID>": value }) so the run needs no TTY; a prompt without an answer stops the run with exit code 3 and says what to add')
@@ -112,7 +117,7 @@ program
   .requiredOption('-b, --branch <branch>', 'The source branch (local or on origin)')
   .option('--task <id>', 'Limit it to the files of this task (default: the task ID in the branch name, if any)')
   .option('--all-files', 'Every file the branch touches, not only the task\'s')
-  .option('--develop <branch>', 'The branch used as arbiter', 'develop')
+  .option('--develop <branch>', 'The branch used as arbiter (default: release.arbiterBranch, develop)')
   .option('--no-fetch', 'Do not fetch from origin first')
   .option('--json', 'Print the report as JSON')
   .action(async (options) => {
@@ -121,7 +126,7 @@ program
       const { runArbiter, formatArbiter } = require('./workflow/arbiter');
       const prefixes = (config && config.git && config.git.branchPrefix) || getDefaultConfig().git.branchPrefix;
       const taskId = options.task ? String(options.task).toUpperCase() : extractTaskIdFromBranch(options.branch, prefixes);
-      const report = await runArbiter({ branch: options.branch, taskId, allFiles: Boolean(options.allFiles), develop: options.develop, staging: (config && config.git && config.git.stagingBranch) || 'staging', fetch: options.fetch });
+      const report = await runArbiter({ branch: options.branch, taskId, allFiles: Boolean(options.allFiles), develop: options.develop || (config && config.release && config.release.arbiterBranch) || 'develop', staging: (config && config.git && config.git.stagingBranch) || 'staging', fetch: options.fetch });
       console.log(options.json ? JSON.stringify(report, null, 2) : formatArbiter(report));
     } catch (error) {
       logger.error(error.message);

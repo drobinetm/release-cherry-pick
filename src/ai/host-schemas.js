@@ -70,7 +70,7 @@ const REQUEST_SCHEMA = {
   properties: {
     schema: { const: REQUEST_SCHEMA_ID },
     id: { type: 'integer', minimum: 1, description: 'n of request-<n>.json.' },
-    kind: { enum: ['resolve', 'decide', 'retry'], description: 'retry: a rejected answer is being asked again (see retry).' },
+    kind: { enum: ['resolve', 'decide', 'retry', 'verify'], description: 'retry: a rejected answer is being asked again (see retry). verify: a deterministic check flagged something and the agent says whether it is real (the answer is a verdict list, see verify-response.schema.json).' },
     task: { type: ['string', 'null'] },
     file: { type: 'string' },
     conflictType: { type: 'string' },
@@ -84,7 +84,8 @@ const REQUEST_SCHEMA = {
         oursContent: { type: 'string' }, theirsContent: { type: 'string' }, conflictedContent: { type: 'string' }, commitDelta: { type: 'string' },
         ownedFiles: { type: 'string' }, sharedFiles: { type: 'string' }, leftOut: { type: 'string' }, missingSymbols: { type: 'string' },
         anchorCheck: { type: 'string' }, knownSymbols: { type: 'string' }, followingCommits: { type: 'string' }, taskClosure: { type: 'string' },
-        commitsAlreadyOnBase: { type: 'string' }, investigation: { type: 'string' }, orphanHunks: { type: 'object' }
+        commitsAlreadyOnBase: { type: 'string' }, investigation: { type: 'string' }, arbiter: { type: 'string' }, orphanHunks: { type: 'object' },
+        findings: { type: 'array', description: 'Only for kind verify: what the deterministic check flagged ({ id, kind, file, detail, excerpt }).', items: { type: 'object' } }
       }
     },
     repo: {
@@ -161,7 +162,7 @@ const EVENTS_SCHEMA = {
   properties: { event: { enum: EVENT_NAMES }, ts: { type: 'string' } },
   oneOf: [
     { properties: { event: { const: 'plan' }, plan: { $ref: PLAN_SCHEMA_ID } }, required: ['plan'], description: 'The plan (--plan).' },
-    { properties: { event: { const: 'request' }, request: { type: 'integer' }, kind: { enum: ['resolve', 'decide', 'retry'] }, file: { type: 'string' }, requestFile: { type: 'string' }, responseFile: { type: 'string' }, retry: { type: 'integer' } }, required: ['request', 'requestFile', 'responseFile'], description: 'A request for the invoking agent was written.' },
+    { properties: { event: { const: 'request' }, request: { type: 'integer' }, kind: { enum: ['resolve', 'decide', 'retry', 'verify'] }, file: { type: 'string' }, requestFile: { type: 'string' }, responseFile: { type: 'string' }, retry: { type: 'integer' } }, required: ['request', 'requestFile', 'responseFile'], description: 'A request for the invoking agent was written.' },
     { properties: { event: { const: 'resolved' }, request: { type: 'integer' }, file: { type: 'string' }, reused: { type: 'boolean' }, usable: { type: 'boolean' } }, required: ['file'], description: 'An answer was received (usable: it has the right shape; reused: it came from an earlier run) or a file was settled.' },
     { properties: { event: { const: 'needs_decision' }, prompt: { type: 'object' }, template: { type: 'object' } }, required: ['prompt', 'template'], description: 'A prompt has no answer: add template to the answers file and rerun. Exit code 3.' },
     { properties: { event: { const: 'check_failed' }, file: { type: 'string' }, check: { type: 'string' }, message: { type: 'string' }, request: { type: 'integer' }, retry: { type: 'integer' } }, required: ['check', 'message'], description: 'A deterministic check rejected an answer.' },
@@ -196,9 +197,36 @@ const STATE_SCHEMA = {
 };
 
 // File name (under schemas/) -> schema. scripts/write-schemas.js writes them; test/host-docs.test.js keeps the files identical.
+// What the agent writes to response-<n>.json for a request of kind verify: one verdict per finding
+const VERIFY_RESPONSE_SCHEMA_ID = 'release-cherry-pick.verify-response/v1';
+const VERIFY_RESPONSE_SCHEMA = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: VERIFY_RESPONSE_SCHEMA_ID,
+  title: 'release-cherry-pick answer to a verify request',
+  description: 'A deterministic check flagged findings; for each one say whether it is real. real keeps the block, false_positive dismisses it (it stays in the summary review list with your reason).',
+  type: 'object',
+  required: ['verdicts'],
+  properties: {
+    verdicts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'verdict', 'reason'],
+        properties: {
+          id: { type: 'integer', minimum: 1, description: 'The id of the finding.' },
+          verdict: { enum: ['real', 'false_positive'] },
+          reason: { type: 'string', description: 'Why, in one or two sentences.' },
+          evidence: { type: 'array', items: { type: 'object', required: ['tool', 'finding'], properties: { tool: { type: 'string' }, args: {}, finding: { type: 'string' } } } }
+        }
+      }
+    }
+  }
+};
+
 const SCHEMA_FILES = {
   'request.schema.json': REQUEST_SCHEMA,
   'response.schema.json': RESPONSE_SCHEMA,
+  'verify-response.schema.json': VERIFY_RESPONSE_SCHEMA,
   'plan.schema.json': PLAN_SCHEMA,
   'events.schema.json': EVENTS_SCHEMA,
   'run.schema.json': RUN_SCHEMA,
@@ -206,7 +234,28 @@ const SCHEMA_FILES = {
 };
 
 // The shape of an answer, before the acceptance rules: a message the agent can act on, or null
-function validateHostAnswer(text) {
+const VERDICTS = ['real', 'false_positive'];
+
+// The verdict list of a verify answer: { verdicts } or { error }
+function parseVerifyAnswer(text) {
+  const match = String(text || '').match(/\{[\s\S]*\}/);
+  let parsed;
+  try {
+    parsed = JSON.parse(match ? match[0] : '');
+  } catch {
+    return { error: 'the answer must be one JSON object: {"verdicts":[{"id":1,"verdict":"real"|"false_positive","reason":"..."}]}' };
+  }
+  if (!parsed || !Array.isArray(parsed.verdicts)) return { error: '"verdicts" must be a list with one entry per finding' };
+  for (const item of parsed.verdicts) {
+    if (!item || !Number.isInteger(item.id)) return { error: 'every verdict needs the integer "id" of its finding' };
+    if (!VERDICTS.includes(item.verdict)) return { error: `"verdict" must be one of ${VERDICTS.join(', ')}` };
+    if (typeof item.reason !== 'string' || item.reason.trim() === '') return { error: 'every verdict needs a "reason"' };
+  }
+  return { verdicts: parsed.verdicts };
+}
+
+function validateHostAnswer(text, kind = 'resolve') {
+  if (kind === 'verify') return parseVerifyAnswer(text).error || null;
   const parsed = parseModelResponse(text);
   if (parsed.error) return parsed.error;
   const answer = parsed.result;
@@ -218,4 +267,4 @@ function validateHostAnswer(text) {
   return null;
 }
 
-module.exports = { RUN_SCHEMA_ID, STATE_SCHEMA_ID, SCHEMA_FILES, RUN_SCHEMA, STATE_SCHEMA, REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, PLAN_SCHEMA_ID, EVENTS_SCHEMA_ID, EVENT_NAMES, REQUEST_SCHEMA, RESPONSE_SCHEMA, PLAN_SCHEMA, EVENTS_SCHEMA, validateHostAnswer };
+module.exports = { RUN_SCHEMA_ID, STATE_SCHEMA_ID, SCHEMA_FILES, RUN_SCHEMA, STATE_SCHEMA, REQUEST_SCHEMA_ID, RESPONSE_SCHEMA_ID, PLAN_SCHEMA_ID, EVENTS_SCHEMA_ID, EVENT_NAMES, REQUEST_SCHEMA, RESPONSE_SCHEMA, PLAN_SCHEMA, EVENTS_SCHEMA, VERIFY_RESPONSE_SCHEMA, VERIFY_RESPONSE_SCHEMA_ID, parseVerifyAnswer, validateHostAnswer };

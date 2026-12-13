@@ -437,6 +437,26 @@ async function setupWizard() {
       message: 'Check "Delete source branch" on created MRs?',
       when: (answers) => answers.autoCreateMR,
       default: config.release.mrRemoveSourceBranch
+    },
+    {
+      type: 'confirm',
+      name: 'orphanToResolver',
+      message: 'When every hunk of a file edits code that is not on the release but nothing is missing, let the AI/agent decide instead of stopping with "needs a dependency"?',
+      default: Boolean(config.release.orphanToResolver)
+    },
+    {
+      type: 'confirm',
+      name: 'useArbiter',
+      message: 'Use a branch (develop) as the arbiter of conflicts? What it holds for each conflicted region is given to whoever resolves it:',
+      default: Boolean(config.release.useArbiter)
+    },
+    {
+      type: 'input',
+      name: 'arbiterBranch',
+      message: 'Arbiter branch:',
+      when: (answers) => answers.useArbiter,
+      default: config.release.arbiterBranch || 'develop',
+      validate: (value) => (String(value).trim() ? true : 'Enter a branch name')
     }
   ];
 
@@ -500,7 +520,10 @@ async function setupWizard() {
         },
     release: {
       ...config.release,
-      autoCreateMR: answers.autoCreateMR
+      autoCreateMR: answers.autoCreateMR,
+      orphanToResolver: Boolean(answers.orphanToResolver),
+      useArbiter: Boolean(answers.useArbiter),
+      arbiterBranch: String(answers.arbiterBranch || config.release.arbiterBranch || 'develop').trim()
     }
   };
 

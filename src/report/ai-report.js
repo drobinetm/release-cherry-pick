@@ -36,6 +36,7 @@ function buildAiReportSection(aiResolved = [], heading = '###', language = 'en')
         lines.push(`  - \`${file.path}\`: ${w.lockKept}`);
         continue;
       }
+      if (file.action === 'already_applied') continue;
       const report = file.report || {};
       lines.push(`  - \`${file.path}\` (${file.action === 'drop' ? w.dropped : w.written}, ${w.confidence}: ${report.confidence || 'n/a'})`);
       for (const hunk of report.hunks || []) {

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { readBlob, findOrphanHunks, describeOrphans, readPsr4Map, psr4Paths, treeFiles } = require('./conflict-context');
 const { applyHunk, added, removed } = require('./hunks');
+const { describeArbiter } = require('./arbiter-input');
 const { buildInvestigation } = require('./investigation');
 const events = require('../utils/events');
 const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = require('./ownership');
@@ -173,7 +174,7 @@ async function restoreToBase(git, file) {
 // resolved files are committed while the pending ones stay as on the base.
 // Returns { success, partial, files, wiring (merged by the AI), pending [{ file, reason, questions }], aiEntries,
 // notApplicable, reason, stop, owned, shared }.
-async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false, decide = null, confirmDecisions = null, prefetch = null }) {
+async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, baseBranch, ownership, closure = null, resolveFile = null, keepPartial = false, decide = null, confirmDecisions = null, prefetch = null, arbiterBranch = null }) {
   const mergeBase = (await git.raw(['merge-base', sourceRef, `origin/${stagingBranch}`])).trim();
   const result = { success: false, partial: false, files: [], wiring: [], pending: [], aiEntries: [], notApplicable: [], reason: null, stop: null, owned: ownership.owned.size, shared: ownership.shared.size };
   const conflicts = [];
@@ -352,6 +353,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
           sharedFiles: described.sharedFiles,
           leftOut: described.leftOut,
           investigation,
+          arbiter: await describeArbiter({ git, branch: arbiterBranch, filePath: item.file, ours: item.release, base: item.baseContent === undefined ? null : item.baseContent, theirs: item.synthetic }),
           conventions: ''
         }
       };
