@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-13
+
 ### Added
 
 - `release-cherry-pick arbiter -b <branch>`: read-only report of which conflicts between staging and a branch develop already settles. For the files the branch touches it merges staging and the branch from their base and classifies each conflict region by whether develop holds what both sides added (`develop-has-both`, `develop-has-both-with-extras`, `develop-consistent`, `develop-lacks-theirs`, `develop-lacks-ours`, `develop-partial`, `not-in-develop`, `no-evidence`), comparing content, not SHAs. It writes nothing and does not run tests.
