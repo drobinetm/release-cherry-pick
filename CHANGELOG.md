@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-13
+
 ### Added
 
 - Develop as the arbiter of every conflict, configurable: `release.useArbiter` (default `false`, asked by `config --init`) and `release.arbiterBranch` (default `develop`). When it is on, the conflict handed to the AI provider or the invoking agent carries what that branch holds for each conflict region (the `ARBITER` block of the prompt, the `arbiter` field of a host request) in the commit-by-commit, ownership and snapshot strategies. `release --arbiter`, `--no-arbiter` and `--arbiter-branch <branch>` override it for a run, and the `arbiter` command takes its default branch from the config.

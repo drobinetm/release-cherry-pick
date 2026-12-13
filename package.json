@@ -1,6 +1,6 @@
 {
   "name": "release-cherry-pick",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "CLI tool for automating release cherry-pick and GitLab MR creation",
   "main": "src/index.js",
   "repository": {
