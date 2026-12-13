@@ -73,8 +73,8 @@ function cleanSubject(subject) {
 // Title, branch facts and a one-line statement of what the MR is
 function buildSummarySection({ language, taskId, description, taskBranch, releaseBranch, targetBranch }) {
   const w = words(language);
-  const lines = [`## ${w.summary}`, '', w.intro(taskId, targetBranch), ''];
-  lines.push(`- **${w.task}:** ${taskId}${description ? ` — ${description}` : ''}`);
+  const lines = [`## ${w.summary}`, '', w.intro(taskId || description, targetBranch), ''];
+  if (taskId) lines.push(`- **${w.task}:** ${taskId}${description ? ` — ${description}` : ''}`);
   if (taskBranch) lines.push(`- **${w.source}:** \`${taskBranch}\``);
   lines.push(`- **${w.release}:** \`${releaseBranch}\``, `- **${w.target}:** \`${targetBranch}\``);
   return lines.join('\n');

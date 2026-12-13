@@ -17,14 +17,10 @@ function buildReleaseBranchName(sourceBranch, branchPrefix = {}) {
   return `${branchPrefix.release || 'release/'}${name}`;
 }
 
-// Release branch of a branch info. A branch whose name carries no task ID (the ID was given by the
-// user) gets "<release>/<ID>-<branch name with slashes as dashes>", e.g. refactor/reminder-morph under
-// PB-T1468 -> release/PB-T1468-refactor-reminder-morph; otherwise the usual name.
+// Release branch of a branch info: the one the user chose for a branch without a task ID (see
+// workflow/branch-task-id.js), otherwise the usual name.
 function releaseBranchFor(branchInfo, branchPrefix = {}) {
-  if (branchInfo.assignedTaskId) {
-    return `${branchPrefix.release || 'release/'}${branchInfo.taskId}-${branchInfo.branchName.replace(/\/+/g, '-')}`;
-  }
-  return buildReleaseBranchName(branchInfo.branchName, branchPrefix);
+  return branchInfo.releaseBranch || buildReleaseBranchName(branchInfo.branchName, branchPrefix);
 }
 
 // Fails fast, with an actionable message, when the staging branch can't be used as the base:

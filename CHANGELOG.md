@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Changed
+
+- A branch given to `-b` whose name has no task ID (e.g. `feature/reminder-morph`) is released as a whole: the tool proposes the release branch (`releaseBranchName`, answer key `releaseBranchName@<branch>`, default `release/<ID of the run>-<branch>` when the run has an ID to borrow; empty skips it), and every non-merge commit of the branch that staging lacks goes to it, tagged or not (no file ownership, no closure). The ID is optional: it is taken from the name the user gives, and without one the MR title is just the description. This replaces the `taskIdForBranch` question of 1.4.0.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

@@ -12,7 +12,7 @@ const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, reso
 const { branchInfoFromName, proposeTaskIds } = require('./branch-task-id');
 const { releaseBranchFor, createReleaseBranch, discardReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
 const { captureStartingPoint, restoreStartingPoint, runInterruptible } = require('../git/repo-state');
-const { cherryPickCommits, getCommitsToCherryPick, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
+const { cherryPickCommits, getCommitsToCherryPick, getBranchCommits, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
 const gitlab = require('../gitlab/client');
 const { configureGitCredentials } = require('../git/git-auth');
 const { selectReviewer } = require('../gitlab/reviewer-selector');
@@ -343,13 +343,13 @@ async function runRelease(options = {}) {
   // Commit closure: besides the commits that carry the task ID, those its code depends on (see
   // git/closure.js). --no-closure (or --no-dependencies) keeps the tagged commits only; with
   // --with-dependencies the defaults are taken without asking.
-  const closureMode = options.closure === false || dependencyMode === 'no' ? 'off' : dependencyMode;
+  const defaultClosureMode = options.closure === false || dependencyMode === 'no' ? 'off' : dependencyMode;
   // When a series fails (renamed trees, missing intermediate states): apply the final state of the
   // task's files instead? --snapshot yes, --no-snapshot no, else asked once per task
   const snapshotMode = options.snapshot === true ? 'yes' : (options.snapshot === false ? 'no' : 'ask');
   // Default strategy: the unit of selection is the FILE (owned files + only the task's hunks of shared ones).
   // --by-commits (or --no-closure, or -l) keeps the commit-by-commit series
-  const strategy = options.byCommits || options.closure === false || options.listBranches ? 'commits' : 'files';
+  const defaultStrategy = options.byCommits || options.closure === false || options.listBranches ? 'commits' : 'files';
   const closureDepth = Number.isInteger(config.release.closureMaxDepth) ? config.release.closureMaxDepth : 2;
   const closureHubThreshold = Number.isInteger(config.release.closureHubThreshold) ? config.release.closureHubThreshold : 15;
   const closureOwnedPercent = Number.isInteger(config.release.closureOwnedPercent) ? config.release.closureOwnedPercent : 50;
@@ -380,6 +380,10 @@ async function runRelease(options = {}) {
     const processTask = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
       const { taskId } = branchInfo;
       answers.setTask(taskId);
+      // A branch released as a whole (it had no task ID) takes every commit it has, no tag filter: so no
+      // file ownership and no closure, which both work from the task's tagged commits
+      const strategy = branchInfo.wholeBranch ? 'commits' : defaultStrategy;
+      const closureMode = branchInfo.wholeBranch ? 'off' : defaultClosureMode;
       const stagingBranch = config.git.stagingBranch;
       const expectedBranch = releaseBranchFor(branchInfo, config.git.branchPrefix);
       let createdBranch = null;
@@ -399,7 +403,10 @@ async function runRelease(options = {}) {
       let base = baseOwner ? baseOwner.branch : null;
 
       // Is somebody already releasing this task? (release/*<ID>* on origin, open or merged MRs)
-      const existing = await checkExistingRelease({ branchInfo, config, git, mode: options.ignoreExisting ? 'ignore' : 'ask' });
+      // (not for a branch released as a whole: its ID, if any, was only borrowed for the MR; the name clash is checked when the branch is created)
+      const existing = branchInfo.wholeBranch
+        ? { action: 'proceed' }
+        : await checkExistingRelease({ branchInfo, config, git, mode: options.ignoreExisting ? 'ignore' : 'ask' });
       if (existing.action === 'abort') {
         if (planMode) {
           plans.push({ task: taskId, sourceBranch: branchInfo.branchName, sourceRef: branchInfo.sourceRef || null, releaseBranch: expectedBranch, status: 'skipped', reason: existing.reason, existingRelease: { action: existing.action, reason: existing.reason }, commits: [], expectedConflicts: [], checks: {} });
@@ -694,7 +701,7 @@ async function runRelease(options = {}) {
                 const mr = await createMR(config, {
                   sourceBranch: branchInfo.branchName,
                   targetBranch: stagingBranch,
-                  taskId,
+                  taskId: branchInfo.hasTaskId === false ? null : taskId,
                   description: branchInfo.description,
                   commits: listed,
                   reviewers,
@@ -1035,7 +1042,7 @@ async function runRelease(options = {}) {
               const mr = await createMR(config, {
                 sourceBranch: releaseBranch.branch,
                 targetBranch: base || stagingBranch,
-                taskId,
+                taskId: branchInfo.hasTaskId === false ? null : taskId,
                 description: branchInfo.description,
                 taskBranch: branchInfo.branchName,
                 commits: cherryPickResult.commits,
@@ -1111,8 +1118,8 @@ async function runRelease(options = {}) {
   // --plan: nothing was created; print what is known and the questions a real run would ask
   if (planMode) {
     const seen = new Set();
-    const questions = [...(prompts ? prompts.recorded : []), ...plannedQuestions(plans, { strategy, hostOrAi: aiModeName !== 'none' })].filter(question => !seen.has(question.key) && seen.add(question.key));
-    const plan = { schema: PLAN_SCHEMA_ID, generatedAt: new Date().toISOString(), strategy, ai: { mode: aiModeName }, tasks: plans, questions, answersTemplate: answersTemplate(questions) };
+    const questions = [...(prompts ? prompts.recorded : []), ...plannedQuestions(plans, { strategy: defaultStrategy, hostOrAi: aiModeName !== 'none' })].filter(question => !seen.has(question.key) && seen.add(question.key));
+    const plan = { schema: PLAN_SCHEMA_ID, generatedAt: new Date().toISOString(), strategy: defaultStrategy, ai: { mode: aiModeName }, tasks: plans, questions, answersTemplate: answersTemplate(questions) };
     if (prompts) prompts.restore();
     events.emit({ event: 'plan', plan });
     logger.log(formatPlan(plan));
@@ -1292,6 +1299,11 @@ async function attachSourceRefs(branches, catalog, source) {
 async function selectTaskCommits(branchInfo, config, releaseStatus) {
   const { branchName, taskId } = branchInfo;
   const base = config.git.stagingBranch;
+  if (branchInfo.wholeBranch) {
+    const all = await getBranchCommits(branchName, base, { sourceRef: branchInfo.sourceRef });
+    logger.info(`${branchName}: ${all.length} commit(s) that ${base} lacks go to the release branch`);
+    return all;
+  }
   const sourceOptions = { sourceRef: branchInfo.sourceRef };
   const tagged = await getCommitsToCherryPick(branchName, taskId, base, {
     ...sourceOptions,

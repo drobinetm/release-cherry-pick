@@ -175,6 +175,18 @@ async function getCommitsToCherryPick(sourceBranch, taskId, baseBranch = null, {
   }
 }
 
+// Every non-merge commit of the source branch that the base lacks, oldest first: for a branch released as a whole
+// (no task tag to filter by)
+async function getBranchCommits(sourceBranch, baseBranch, { sourceRef = `origin/${sourceBranch}` } = {}) {
+  try {
+    await git.fetch();
+    const log = await git.log([sourceRef, '--not', `origin/${baseBranch}`, '--no-merges', '--reverse']);
+    return log.all.map(commit => ({ hash: commit.hash, message: commit.message, date: commit.date }));
+  } catch (error) {
+    throw new GitError(`Failed to get the commits of ${sourceBranch}: ${error.message}`);
+  }
+}
+
 // Completes a cherry-pick whose conflicts were resolved and staged. When the resolution leaves
 // nothing to commit (the commit's change was already there) git can't continue it: skip instead.
 async function finishResolvedCommit() {
@@ -321,6 +333,7 @@ module.exports = {
   taggedSubjectRegex,
   cherryPickCommits,
   getCommitsToCherryPick,
+  getBranchCommits,
   findLooseTaskCommits,
   orderCommitsByHistory,
   resolveExtraCommits,

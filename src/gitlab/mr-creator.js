@@ -9,6 +9,8 @@ const { AI_LABEL, AI_DECIDED_LABEL, touchedByAi, hasDecided, buildAiReportSectio
 const { words, normalizeLanguage, translateReason, buildSummarySection, buildResolvesSection } = require('./mr-text');
 
 function buildFallbackTitle(config, taskId, description) {
+  // A branch released without a task ID has no ID to show: the title is just its description
+  if (!taskId) return description;
   const format = (config.release && config.release.mrTitleFormat) || '[{taskId}] {description}';
   return format.replace('{taskId}', taskId).replace('{description}', description);
 }
@@ -69,7 +71,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits, { language, taskBranch, releaseBranch: sourceBranch, targetBranch });
 
-  const aiResult = await generateMRTitleAndDescription(config, taskId, description, commits, language);
+  const aiResult = await generateMRTitleAndDescription(config, taskId || description, description, commits, language);
   if (aiResult) {
     title = aiResult.title;
     mrDescription = `${buildSummarySection({ language, taskId, description, taskBranch, releaseBranch: sourceBranch, targetBranch })}\n\n${aiResult.description}\n`;
@@ -104,7 +106,7 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
     logger.success(`MR created: ${result.url}`);
     return result;
   } catch (error) {
-    throw new GitLabError(`Failed to create MR for ${taskId}: ${error.message}`);
+    throw new GitLabError(`Failed to create MR for ${taskId || taskBranch || sourceBranch}: ${error.message}`);
   }
 }
 
