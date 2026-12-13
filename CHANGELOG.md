@@ -6,6 +6,12 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- A release whose files reference code it does not carry is no longer just BLOCKED when the answer exists: the tool looks for a release branch of this run or on origin that already carries it and stacks the release on it (its MR targets it and says "Depends on"); this now also happens after the commit-by-commit series (the release restarts on that base), not only for file ownership. When nothing carries it, the BLOCKED reason says which branch introduces it, so it can be released first. `--no-dependencies` keeps the previous behaviour.
+- `--base <branch>`: stack the release on an existing release branch on origin by hand.
+- Two release rules in the prompt, `AGENTS.md`, `CLAUDE.md` and the skill: investigate dependencies (stack on an existing release, else release the introducing branch first) and use develop as the arbiter for contested conflict regions.
+
 ## [1.7.1] - 2026-12-13
 
 ### Fixed

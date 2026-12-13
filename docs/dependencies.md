@@ -16,6 +16,10 @@ PB-T1481 depends on: PB-T1480 (3 commits), plus 4 untagged commits (listed above
 
 The summary shows `PROCEDE` / `CONFLICT` / `BLOCKED` per task, the dependency chain (`Stacked on` / `Blocked by`) with MR links, and — for tasks with several source branches — the prompt defaults to the branch that contains all the tagged commits of the others. Tagged **merge** commits, which can't be cherry-picked, are listed in the summary too.
 
+## A release that already carries what the task needs
+
+A task whose files reference code that is neither on staging nor in its own commits is never just stopped when the answer exists elsewhere. The tool first looks for a **release branch that already carries it** — one of this run, or on origin (the 40 most recent `release/*` branches, by the files that are missing) — and stacks the release on it: the release branch is created from it, its MR targets it and lists it under "Depends on". This happens before the branch exists for the file-ownership strategy, and after the series (when the missing-reference check finds it) for the commit-by-commit one, which restarts the release on that base. If no release carries it, the branch that introduces the code is released first when it is part of the run; otherwise the task is `BLOCKED` and the reason names where the code lives, so it can be released first. `--no-dependencies` keeps the old behaviour (BLOCKED). To choose the base yourself: `release-cherry-pick release -b <branch> --base release/PB-123-x` (the branch must be on origin).
+
 ## Order between tasks that depend on each other
 
 **The base goes first, and the dependent task is stacked on it.** When a task needs code that only another unreleased task adds (a class, a component or view, a config file, a column created by a migration), the tool releases that base task first (even if it comes later in the list) and builds the dependent release **on top of the base's release branch**; its MR targets the base's MR, not staging. Passing `PB-T1424,PB-T1468` or `PB-T1468,PB-T1424` gives the same result (a test pins both orders).

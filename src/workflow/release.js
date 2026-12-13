@@ -33,7 +33,8 @@ const { applySnapshot } = require('../git/snapshot');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
 const { resolvePrerequisites } = require('./prerequisites-flow');
-const { analyzePrerequisites } = require('../git/prerequisites');const { createDecisionHandlers } = require('./ai-decision-flow');
+const { analyzePrerequisites, describePrerequisites } = require('../git/prerequisites');
+const { createDecisionHandlers } = require('./ai-decision-flow');
 const answers = require('../utils/answers');
 const events = require('../utils/events');
 const { buildTaskPlan, plannedQuestions, answersTemplate, formatPlan } = require('./plan');
@@ -401,6 +402,24 @@ async function runRelease(options = {}) {
       // Release branches this one is stacked on, nearest last; `base` is the one to branch from
       const stacked = baseOwner ? [baseOwner] : [];
       let base = baseOwner ? baseOwner.branch : null;
+      // --base: stack this release on an existing release branch (its MR targets it and says "Depends on")
+      if (!baseOwner && options.base) {
+        const wanted = String(options.base).replace(/^origin\//, '');
+        const found = /^[0-9a-f]{40,64}$/.test(String(await git.raw(['rev-parse', '--verify', '--quiet', `origin/${wanted}^{commit}`]).catch(() => '')).trim());
+        if (!found) {
+          const reason = `--base ${wanted}: that branch was not found on origin`;
+          if (planMode) {
+            plans.push({ task: taskId, sourceBranch: branchInfo.branchName, status: 'no-branch', reason, commits: [], expectedConflicts: [], checks: {} });
+            return outcome('PLANNED');
+          }
+          logger.error(reason);
+          releaseStatus.markNoProcede(taskId, expectedBranch, [reason]);
+          return outcome('NO PROCEDE');
+        }
+        base = wanted;
+        stacked.push({ taskId: ((wanted.match(/[A-Z]+-[A-Z]*\d[A-Z0-9]*/i) || [wanted])[0]).toUpperCase(), branch: wanted, mrLink: null });
+        releaseStatus.addNote(taskId, `Stacked on ${wanted} (--base)`);
+      }
 
       // Is somebody already releasing this task? (release/*<ID>* on origin, open or merged MRs)
       // (not for a branch released as a whole: its ID, if any, was only borrowed for the MR; the name clash is checked when the branch is created)
@@ -561,6 +580,67 @@ async function runRelease(options = {}) {
           };
         };
 
+        // Code this release needs and does not carry: FIRST look for a release branch that already has it (of this run, or on origin;
+        // its MR is what this one waits for), else release first the branch that introduces it. Used before the branch exists (file
+        // ownership) and after the series (a referenced file that is missing), so a release is never BLOCKED while a release that fixes
+        // it exists. `needs`: [{ file, kind, name, expected }]. Returns { analysis, foundation } (stack on it), { analysis, blocked }
+        // (the dependency was released first and failed) or { analysis } when nothing provides it.
+        const locateFoundation = async (needs) => {
+          const analysis = await analyzePrerequisites({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, needs, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/' });
+          const wanted = [...new Set(needs.map(item => item.expected))];
+          // The release branch (of this run, or already on origin) that carries the most of what the task needs; the rest is taken along
+          const stackable = async () => {
+            const already = new Set(stacked.map(item => item.branch));
+            const own = [...releasedBranches.values()].reverse().map(item => ({ ...item, ref: item.branch }));
+            // release branches on origin (a file-ownership release is a NEW commit: it does not contain the original commits, so look at the files)
+            const recent = (await git.raw(['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)', `refs/remotes/origin/${config.git.branchPrefix.release || 'release/'}`]).catch(() => '')).split('\n').map(line => line.trim().replace(/^origin\//, '')).filter(Boolean);
+            const remote = [...new Set([...(analysis.carriers || []), ...recent])].filter(name => !own.some(item => item.branch === name)).map(name => ({ taskId: ((name.match(/[A-Z]+-[A-Z]*\d[A-Z0-9]*/i) || [name])[0]).toUpperCase(), branch: name, mrLink: null, ref: `origin/${name}` }));
+            let best = null;
+            for (const candidate of [...own, ...remote]) {
+              if (already.has(candidate.branch)) continue;
+              const has = await Promise.all(wanted.map(file => branchHasFile(candidate.ref, file)));
+              const covered = has.filter(Boolean).length;
+              if (covered > 0 && (!best || covered > best.covered)) best = { ...candidate, covered, remaining: wanted.filter((_, index) => !has[index]) };
+            }
+            return best;
+          };
+          let foundation = await stackable();
+          if (!foundation && depth < maxDepth) {
+            const requested = (analysis.closest || []).concat(analysis.branches.map(item => item.branch))
+              .map(name => branches.find(info => info.branchName === name && info.taskId !== taskId && !chain.includes(info.taskId) && !releasedBranches.has(info.taskId)))
+              .find(Boolean);
+            if (requested) {
+              logger.header(`Dependency of ${taskId}: ${requested.taskId}`);
+              const baseResult = await processTask(requested, { chain: [...chain, taskId], depth: depth + 1, baseOwner: stacked.length > 0 ? stacked[stacked.length - 1] : null });
+              if (signal.interrupted) return { analysis };
+              handled.add(requested.taskId);
+              answers.setTask(taskId);
+              foundation = await stackable();
+              if (!foundation) {
+                return { analysis, blocked: { reason: `Depends on ${requested.taskId}, which ended ${baseResult.status}`, dependency: { taskId: requested.taskId, branch: baseResult.branch, status: baseResult.status } } };
+              }
+            }
+          }
+          if (foundation && !foundation.mrLink && !noRemote && config.release.autoCreateMR) {
+            // a release of an earlier run: its MR is what the dependent one must wait for
+            try {
+              const open = (await gitlab.findMergeRequestsForTask(config, foundation.taskId)).find(mr => mr.sourceBranch === foundation.branch && mr.state === 'opened');
+              if (open) foundation.mrLink = open.url;
+            } catch (error) {
+              logger.warn(`Could not look up the MR of ${foundation.branch}: ${error.message}`);
+            }
+          }
+          return { analysis, foundation };
+        };
+        // Stacks this release on `foundation` (its MR will target it and say "Depends on"); returns what it does not have
+        const stackOn = (foundation) => {
+          logger.info(`${taskId} needs what ${foundation.taskId} adds: stacking its release on ${foundation.branch}`);
+          releaseStatus.addNote(taskId, `Stacked on ${foundation.taskId} (${foundation.branch}): it needs code that release adds`);
+          stacked.push({ taskId: foundation.taskId, branch: foundation.branch, mrLink: foundation.mrLink });
+          base = foundation.branch;
+          return foundation.remaining;
+        };
+
         for (;;) {
           // File ownership: what the task owns, decided read-only before any branch is created
           if (strategy === 'files' && commits && commits.length > 0) {
@@ -575,63 +655,22 @@ async function runRelease(options = {}) {
             }
             // What the task's hunks reference but only other work adds: decided before anything is created
             if (!prerequisitesHandled && ownershipPlan.ownership.needs && ownershipPlan.ownership.needs.length > 0) {
-              // The prerequisite is another task of this run: release it first (dependencies come first) and stack this one on its release branch
+              // The prerequisite is on a release that already exists, or is another task of this run: stack this one on its release branch
               if (dependencyMode !== 'no') {
-                const analysis = await analyzePrerequisites({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, needs: ownershipPlan.ownership.needs, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/' });
-                const wanted = [...new Set(ownershipPlan.ownership.needs.map(item => item.expected))];
-                // The release branch (of this run, or already on origin) that carries the most of what the task needs; the rest is taken along
-                const stackable = async () => {
-                  const own = [...releasedBranches.values()].reverse().map(item => ({ ...item, ref: item.branch }));
-                  // release branches on origin (a file-ownership release is a NEW commit: it does not contain the original commits, so look at the files)
-                  const recent = (await git.raw(['for-each-ref', '--sort=-committerdate', '--count=40', '--format=%(refname:short)', `refs/remotes/origin/${config.git.branchPrefix.release || 'release/'}`]).catch(() => '')).split('\n').map(line => line.trim().replace(/^origin\//, '')).filter(Boolean);
-                  const remote = [...new Set([...(analysis.carriers || []), ...recent])].filter(name => !own.some(item => item.branch === name)).map(name => ({ taskId: ((name.match(/[A-Z]+-[A-Z]*\d[A-Z0-9]*/i) || [name])[0]).toUpperCase(), branch: name, mrLink: null, ref: `origin/${name}` }));
-                  let best = null;
-                  for (const candidate of [...own, ...remote]) {
-                    const has = await Promise.all(wanted.map(file => branchHasFile(candidate.ref, file)));
-                    const covered = has.filter(Boolean).length;
-                    if (covered > 0 && (!best || covered > best.covered)) best = { ...candidate, covered, remaining: wanted.filter((_, index) => !has[index]) };
-                  }
-                  return best;
-                };
-                let foundation = await stackable();
-                if (!foundation && depth < maxDepth) {
-                  const requested = (analysis.closest || []).concat(analysis.branches.map(item => item.branch))
-                    .map(name => branches.find(info => info.branchName === name && info.taskId !== taskId && !chain.includes(info.taskId) && !releasedBranches.has(info.taskId)))
-                    .find(Boolean);
-                  if (requested) {
-                    logger.header(`Dependency of ${taskId}: ${requested.taskId}`);
-                    const baseResult = await processTask(requested, { chain: [...chain, taskId], depth: depth + 1, baseOwner: stacked.length > 0 ? stacked[stacked.length - 1] : null });
-                    if (signal.interrupted) return outcome('INTERRUPTED');
-                    handled.add(requested.taskId);
-                    answers.setTask(taskId);
-                    foundation = await stackable();
-                    if (!foundation) {
-                      const reason = `Depends on ${requested.taskId}, which ended ${baseResult.status}`;
-                      logger.error(`${taskId}: ${reason}`);
-                      releaseStatus.markBlocked(taskId, expectedBranch, [{ taskId: requested.taskId, branch: baseResult.branch, status: baseResult.status }], reason);
-                      return outcome('BLOCKED', expectedBranch);
-                    }
-                  }
+                const located = await locateFoundation(ownershipPlan.ownership.needs);
+                if (signal.interrupted) return outcome('INTERRUPTED');
+                if (located.blocked) {
+                  logger.error(`${taskId}: ${located.blocked.reason}`);
+                  releaseStatus.markBlocked(taskId, expectedBranch, [located.blocked.dependency], located.blocked.reason);
+                  return outcome('BLOCKED', expectedBranch);
                 }
-                if (foundation && !foundation.mrLink && !noRemote && config.release.autoCreateMR) {
-                  // a release of an earlier run: its MR is what the dependent one must wait for
-                  try {
-                    const open = (await gitlab.findMergeRequestsForTask(config, foundation.taskId)).find(mr => mr.sourceBranch === foundation.branch && mr.state === 'opened');
-                    if (open) foundation.mrLink = open.url;
-                  } catch (error) {
-                    logger.warn(`Could not look up the MR of ${foundation.branch}: ${error.message}`);
-                  }
-                }
-                if (foundation) {
-                  logger.info(`${taskId} needs what ${foundation.taskId} adds: stacking its release on ${foundation.branch}`);
-                  releaseStatus.addNote(taskId, `Stacked on ${foundation.taskId} (${foundation.branch}): it needs code that release adds`);
-                  stacked.push({ taskId: foundation.taskId, branch: foundation.branch, mrLink: foundation.mrLink });
-                  base = foundation.branch;
+                if (located.foundation) {
+                  const remaining = stackOn(located.foundation);
                   prerequisitesHandled = true;
-                  if (foundation.remaining.length > 0) {
-                    logger.info(`  not on ${foundation.branch}, taken along with ${taskId}: ${foundation.remaining.slice(0, 5).join(', ')}${foundation.remaining.length > 5 ? ', ...' : ''}`);
-                    releaseStatus.addNote(taskId, `Took along ${foundation.remaining.length} file(s) the base release does not have: ${foundation.remaining.slice(0, 5).join(', ')}${foundation.remaining.length > 5 ? ', ...' : ''}`);
-                    includeFiles = foundation.remaining;
+                  if (remaining.length > 0) {
+                    logger.info(`  not on ${located.foundation.branch}, taken along with ${taskId}: ${remaining.slice(0, 5).join(', ')}${remaining.length > 5 ? ', ...' : ''}`);
+                    releaseStatus.addNote(taskId, `Took along ${remaining.length} file(s) the base release does not have: ${remaining.slice(0, 5).join(', ')}${remaining.length > 5 ? ', ...' : ''}`);
+                    includeFiles = remaining;
                   }
                   continue;
                 }
@@ -973,7 +1012,26 @@ async function runRelease(options = {}) {
                 continue;
               }
             }
-            releaseStatus.markBlocked(taskId, releaseBranch.branch, [], `Included files reference missing files: ${listing}`);
+            // A release that already carries it (stack on it), or the branch that introduces it (release it first): never just BLOCKED
+            let located = {};
+            if (dependencyMode !== 'no') {
+              located = await locateFoundation(parity.missingReferences);
+              if (signal.interrupted) return outcome('INTERRUPTED');
+              if (located.foundation && located.foundation.branch !== base) {
+                const previousBase = base;
+                const remaining = stackOn(located.foundation);
+                if (remaining.length > 0) {
+                  releaseStatus.addNote(taskId, `${located.foundation.branch} does not carry ${remaining.length} of the missing file(s): ${remaining.slice(0, 5).join(', ')}${remaining.length > 5 ? ', ...' : ''}`);
+                }
+                await discardReleaseBranch(createdBranch, previousBase || stagingBranch);
+                createdBranch = null;
+                unfinishedBranch = null;
+                logger.info(`Restarting ${taskId} on ${located.foundation.branch}`);
+                continue;
+              }
+            }
+            const where = located.blocked ? located.blocked.reason : (located.analysis ? describePrerequisites(located.analysis, taskId) : '');
+            releaseStatus.markBlocked(taskId, releaseBranch.branch, located.blocked ? [located.blocked.dependency] : [], `Included files reference missing files: ${listing}${where ? `\n${where}` : ''}`);
             emptyBranches.push(createdBranch);
             unfinishedBranch = null;
             return outcome('BLOCKED', releaseBranch.branch);

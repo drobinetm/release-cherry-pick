@@ -77,6 +77,7 @@ It asks a few questions (reviewers, confirmations), then prints the MR link and 
 | Set the MR title | `release-cherry-pick release -b PB-123 --title PB-123="Centralize reminders"` |
 | Release the work a task depends on first | `release-cherry-pick release -b PB-123 --with-dependencies` |
 | Skip tasks that depend on unreleased work | `release-cherry-pick release -b PB-123 --no-dependencies` |
+| Stack the release on an existing release branch |  `release-cherry-pick release -b PB-123 --base release/PB-100-x` |
 | Continue although a release branch or MR already exists | `release-cherry-pick release -b PB-123 --ignore-existing` |
 | See what would happen, change nothing | `release-cherry-pick release -b PB-123 --plan` |
 | Show or change the configuration | `release-cherry-pick config --show` / `config --init` |

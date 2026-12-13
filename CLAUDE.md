@@ -58,6 +58,8 @@ When `resolveCommitConflicts` returns `needs_dependency` (pre-check all-orphan, 
 - Sort inputs before comm or join, and do not use loose regexes (role also matches Controller).
 - Never claim something was delivered or applied without checking the real state.
 - Ask before a force-push, before retargeting MRs, or before anything that was not requested.
+- Dependencies first, never a dead end: when the release's files reference code it does not carry, investigate before answering that something is missing. First look for a release branch or open MR on origin that already carries it (git ls-tree on origin/release/* for the missing paths) and stack this release on it: its MR targets that branch and lists it under "Depends on". If none does, find the branch that introduces the code (git log --diff-filter=A on the missing paths, then the branches that contain that commit) and propose releasing it first, stacked, so each MR carries only its own work and the conflicts of the others disappear.
+- When a conflict region is contested, check what develop holds (release-cherry-pick arbiter -b <branch>, compared by content): if develop has what both sides added, its text is the resolution; if it lacks one side, return needs_human with what you found.
 
 These are also in `AGENTS.md`, `src/ai/release-rules.js` and the "RELEASE RULES" block of the conflict prompt (an exact insertion over `BASE_PROMPT`); `test/release-rules.test.js` keeps all four identical. The checks that implement them: existing-release preflight, commit closure, patch-id dedupe, missing-commit search, tree parity + referenced files, schema warning, snapshot strategy (each has its own section here).
 

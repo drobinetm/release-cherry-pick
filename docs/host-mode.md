@@ -32,7 +32,7 @@ Everything in this document is also enforced by the code and the schemas in `sch
 | `--keep-on-conflict` / `--no-keep-on-conflict` | Keep or delete the local release branch when some files stay pending (prompt `keepOnConflict`). |
 | `--dry-run` | Everything locally, nothing pushed (also implied by not passing `--push` in host mode). |
 
-The usual flags (`-b`, `-f`, `--by-commits`, `--no-closure`, `--with-dependencies`, `--ignore-existing`, `--accept-tree-differences`, `--local`/`--remote`…) work as without host mode; see `release --help`.
+The usual flags (`-b`, `-f`, `--by-commits`, `--no-closure`, `--with-dependencies`, `--ignore-existing`, `--base`, `--accept-tree-differences`, `--local`/`--remote`…) work as without host mode; see `release --help`.
 
 ## Exit codes
 

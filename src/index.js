@@ -40,6 +40,7 @@ program
   .option('--max-dependency-depth <n>', 'How many levels of dependencies to follow (default: release.dependencyMaxDepth, 3)')
   .option('--ignore-existing', 'Continue even when a release branch (release/*<TASK-ID>*) or an open/merged MR for the task already exists, instead of asking')
   .option('--accept-tree-differences', 'Release even when the release branch differs from the source branch in files with no explanation (hunks may be missing), instead of asking')
+  .option('--base <branch>', 'Stack every release of this run on this existing release branch on origin (its MR targets it and says "Depends on") instead of on staging')
   .option('--snapshot', 'When a task\'s commits cannot be applied one by one, apply the final state of the files they touch instead (3-way against the base, only the task\'s hunks) without asking')
   .option('--no-snapshot', 'Never offer the snapshot strategy: a failed series is reported as before')
   .option('--by-commits', 'Release commit by commit (the previous strategy) instead of by file ownership: the task\'s owned files plus only its hunks of shared files, as one commit')
