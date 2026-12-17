@@ -145,6 +145,15 @@ function addedLines(diff) {
   return String(diff).split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++')).map(line => line.slice(1));
 }
 
+// The lines a diff adds, minus the `use` imports it also removes: a commit that only moves an import (reorders them, or
+// shifts them to another place of the file) adds no dependency, so it must not be reported as a reference to a missing class.
+function netAddedLines(diff) {
+  const lines = String(diff).split('\n');
+  const isUse = (line) => /^\s*use\s/.test(line);
+  const removedUses = new Set(lines.filter(line => line.startsWith('-') && !line.startsWith('---')).map(line => line.slice(1).trim()).filter(isUse));
+  return addedLines(diff).filter(line => !(isUse(line) && removedUses.has(line.trim())));
+}
+
 // Fully-qualified class names referenced by `lines`: "use A\B\C;", "use A\B\{C, D};" and "\A\B\C"
 function extractClassReferences(lines) {
   const refs = new Set();
@@ -229,7 +238,7 @@ async function treeFiles(git, rev) {
 // (a vendor class) is not reported: it can't be verified from here.
 // Returns { missing: [{ name, expected }], known: [name] }
 async function findMissingSymbols(git, { delta, commitHash }) {
-  const refs = extractClassReferences(addedLines(delta));
+  const refs = extractClassReferences(netAddedLines(delta));
   if (refs.length === 0) return { missing: [], known: [] };
 
   const map = await readPsr4Map(git);
@@ -367,6 +376,7 @@ module.exports = {
   deltaAlreadyApplied,
   describeOrphans,
   extractClassReferences,
+  netAddedLines,
   readPsr4Map,
   psr4Paths,
   treeFiles,
