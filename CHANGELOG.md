@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-17
+
 ### Added
 
 - Dependency verdict at plan time: a task whose code references what only unreleased work adds is `blocked-dependency` in `release --plan` (also with the strategy `commits`, where it used to be `ready` with `prerequisites: null`). `prerequisites.dependencies[]` says per branch whether it is on staging, whether it is merged in develop only, and its GitLab merge request (none, opened, merged, closed; unknown without a token); `prerequisites.proposal` gives the order: the dependency first as its own release, then the task stacked on it with `--base`. The real run with `--strategy commits` asks `prerequisites@TASK` (default stop) before creating any branch.
