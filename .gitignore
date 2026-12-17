@@ -145,3 +145,12 @@ vite.config.ts.timestamp-*
 # Agent tooling artifacts
 .atl/
 .codegraph/
+
+# IDE
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+*.swp
+*~
+.vscode/
