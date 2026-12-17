@@ -457,6 +457,26 @@ async function setupWizard() {
       when: (answers) => answers.useArbiter,
       default: config.release.arbiterBranch || 'develop',
       validate: (value) => (String(value).trim() ? true : 'Enter a branch name')
+    },
+    {
+      type: 'checkbox',
+      name: 'builtinChecks',
+      message: 'Extra checks to run before the push (they only report; your own go in release.checks of the config file):',
+      choices: [
+        { name: 'missing-translations: lang keys the code uses that no lang file defines', value: 'missing-translations' },
+        { name: 'phpunit-final-methods: test helpers named like a final PHPUnit method', value: 'phpunit-final-methods' },
+        { name: 'release-overlap: files shared with other recent release branches', value: 'release-overlap' }
+      ],
+      default: Array.isArray(config.release.builtinChecks) ? config.release.builtinChecks : getDefaultConfig().release.builtinChecks
+    },
+    {
+      type: 'input',
+      name: 'overlapDays',
+      message: 'release-overlap: look at release branches with a commit in the last N days:',
+      when: (answers) => Array.isArray(answers.builtinChecks) && answers.builtinChecks.includes('release-overlap'),
+      default: String(Number.isInteger(config.release.overlapDays) ? config.release.overlapDays : 60),
+      validate: (value) => (/^\d+$/.test(String(value).trim()) && Number(value) >= 1 && Number(value) <= 3650 ? true : 'Enter a whole number between 1 and 3650'),
+      filter: (value) => (/^\d+$/.test(String(value).trim()) ? Number(value) : value)
     }
   ];
 
@@ -495,6 +515,7 @@ async function setupWizard() {
     security: { persistSecrets: answers.persistSecrets },
     ai: aiEnabled && aiSelection
       ? {
+          ...config.ai,
           enabled: true,
           provider: aiSelection.provider,
           apiKey: aiSelection.apiKey || '',
@@ -507,6 +528,7 @@ async function setupWizard() {
           acknowledgedProvider
         }
       : {
+          ...config.ai,
           enabled: false,
           provider: config.ai.provider || DEFAULT_PROVIDER,
           apiKey: config.ai.apiKey || '',
@@ -523,7 +545,9 @@ async function setupWizard() {
       autoCreateMR: answers.autoCreateMR,
       orphanToResolver: Boolean(answers.orphanToResolver),
       useArbiter: Boolean(answers.useArbiter),
-      arbiterBranch: String(answers.arbiterBranch || config.release.arbiterBranch || 'develop').trim()
+      arbiterBranch: String(answers.arbiterBranch || config.release.arbiterBranch || 'develop').trim(),
+      builtinChecks: Array.isArray(answers.builtinChecks) ? answers.builtinChecks : getDefaultConfig().release.builtinChecks,
+      overlapDays: /^\d+$/.test(String(answers.overlapDays)) ? Number(answers.overlapDays) : (Number.isInteger(config.release.overlapDays) ? config.release.overlapDays : 60)
     }
   };
 
