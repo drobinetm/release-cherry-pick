@@ -30,6 +30,7 @@ Everything in this document is also enforced by the code and the schemas in `sch
 | `--ai-decide` / `--no-ai-decide` | What to do when the agent answers `needs_human` for a file: let it decide anyway (decisive mode) or leave the file pending. Without either, the prompt `aiDecisionAll` is asked. |
 | `--accept-ai-decisions` | With `--ai-decide`: keep the decisions without the final confirmation (`acceptAiDecisions`). |
 | `--keep-on-conflict` / `--no-keep-on-conflict` | Keep or delete the local release branch when some files stay pending (prompt `keepOnConflict`). |
+| `--no-extra-checks` | Skip the pre-push extra checks (`release.builtinChecks`, `release.checks`; see `safety-checks.md`) for this run. |
 | `--dry-run` | Everything locally, nothing pushed (also implied by not passing `--push` in host mode). |
 
 The usual flags (`-b`, `-f`, `--by-commits`, `--no-closure`, `--with-dependencies`, `--ignore-existing`, `--base`, `--accept-tree-differences`, `--local`/`--remote`…) work as without host mode; see `release --help`.
@@ -66,7 +67,7 @@ A `--host-dir` that already exists must be a **directory of yours that group and
 |---|---|
 | `schema` | Always `release-cherry-pick.host-request/v1`. |
 | `id` | n of the file name. |
-| `kind` | `resolve` (normal), `decide` (a person delegated the decision after `needs_human`: `mode: decisive`) `retry` (a rejected answer is being asked again) or `verify` (a deterministic check flagged something and you say whether it is real, see below). |
+| `kind` | `resolve` (normal), `decide` (a person delegated the decision after `needs_human`: `mode: decisive`) `retry` (a rejected answer is being asked again) or `verify` (a deterministic check flagged something, including the extra checks, and you say whether it is real, see below). |
 | `task`, `file`, `conflictType` | The task id, the path the answer is for, and a short description of the conflict. |
 | `mode` | `normal`, or `decisive`: the prompt carries `## DELEGATED_DECISION` and a `medium` confidence answer is accepted (see the checks). |
 | `prompt` | **The exact prompt to follow**: a short HOST block first, then the validated conflict prompt verbatim (with `DELEGATED_DECISION`, `HUMAN_ANSWER` and the rejection feedback when they apply). |
@@ -171,6 +172,7 @@ One JSON object per line on stdout, each with `event` and `ts`:
 | `request` | A request was written (also retries) | `request`, `kind`, `file`, `requestFile`, `responseFile`, `retry` |
 | `resolved` | An answer arrived (`usable`: right shape; `reused`: from an earlier run), or a file was settled (`source: "ai"`) | `request`, `file`, `action`, `decisive` |
 | `check_failed` | A check refused an answer: `answer shape`, `acceptance rules`, `verify command`, `promised hunks`, `imports` | `file`, `check`, `message`, `retry` |
+| `finding` | An extra check flagged something before the push (or, after the MR, `mr-conflict`): `check` is `missing-translations`, `phpunit-final-methods`, `release-overlap`, `mr-conflict` or the name of a `release.checks` entry. `status` is `real` (kept) or `dismissed` (false positive, with `reason`); `confirmed` is `false` when nobody judged it (no AI/agent). A real finding with `severity: "block"` stops the task | `task`, `check`, `severity`, `status`, `confirmed`, `file`, `line`, `detail`, `reason`, `url` |
 | `needs_decision` | A prompt has no answer (exit 3) | `prompt` (`name`, `task`, `type`, `message`, `default`, `choices`), `template` |
 | `summary` | The end of the run | `counts`, `results` (`task`, `branch`, `status`, `mrLink`, `reason`, `conflicts`, `questions`, `partial`, `notes`, `review`) |
 | `error` | The run stopped with an error | `code`, `message`, `exitCode` |

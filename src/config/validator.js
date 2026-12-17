@@ -86,6 +86,35 @@ function validateConfig(config, source = 'configuration') {
     expect(release.defaultLabels, 'release.defaultLabels', isStringArray, 'a list of GitLab label names');
     expect(release.branches, 'release.branches', isStringArray, 'a list of branch names');
 
+    // Pre-push checks (src/git/extra-checks.js)
+    const knownBuiltin = ['missing-translations', 'phpunit-final-methods', 'release-overlap'];
+    expect(release.builtinChecks, 'release.builtinChecks', v => Array.isArray(v) && v.every(name => knownBuiltin.includes(name)), `a list of built-in check names (${knownBuiltin.join(', ')})`);
+    expect(release.overlapDays, 'release.overlapDays', v => Number.isInteger(v) && v >= 1 && v <= 3650, 'an integer between 1 and 3650');
+    expect(release.phpunitFinalMethods, 'release.phpunitFinalMethods', isStringArray, 'a list of method names (empty = the built-in list)');
+    if (!Array.isArray(release.checks)) {
+      errors.push(`release.checks must be a list of { name, pattern, files?, severity?, message? } (got ${JSON.stringify(release.checks)})`);
+    } else {
+      release.checks.forEach((check, index) => {
+        const where = `release.checks[${index}]`;
+        if (!isPlainObject(check)) {
+          errors.push(`${where} must be an object { name, pattern, files?, severity?, message? }`);
+          return;
+        }
+        expect(check.name, `${where}.name`, isNonEmptyString, 'a non-empty string');
+        expect(check.pattern, `${where}.pattern`, isNonEmptyString, 'a non-empty regular expression');
+        if (isNonEmptyString(check.pattern)) {
+          try {
+            new RegExp(check.pattern);
+          } catch (error) {
+            errors.push(`${where}.pattern is not a valid regular expression: ${error.message}`);
+          }
+        }
+        if (check.files !== undefined) expect(check.files, `${where}.files`, isStringArray, 'a list of globs, e.g. ["app/**/*.php"]');
+        if (check.severity !== undefined) expect(check.severity, `${where}.severity`, v => v === 'warn' || v === 'block', '"warn" or "block"');
+        if (check.message !== undefined) expect(check.message, `${where}.message`, isString, 'a string');
+      });
+    }
+
     if (release.defaultReviewerPattern !== undefined) {
       try {
         new RegExp(release.defaultReviewerPattern, 'i');

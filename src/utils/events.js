@@ -3,7 +3,7 @@
 const util = require('util');
 
 // Machine readable output (--json): NDJSON events on stdout, everything meant for people on stderr. Events:
-//   plan | request | resolved | needs_decision | check_failed | summary | error   (schema: schemas/events.schema.json)
+//   plan | request | resolved | needs_decision | check_failed | finding | summary | error   (schema: schemas/events.schema.json)
 const state = { json: false, write: null, restore: null };
 
 function enable() {

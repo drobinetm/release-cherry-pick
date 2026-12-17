@@ -79,7 +79,12 @@ function installFakeGitlab() {
     if (method === 'POST' && /\/merge_requests$/.test(pathname)) {
       const body = JSON.parse(init.body);
       console.log(`  [fake-gitlab] POST ${pathname} ${JSON.stringify({ ...body, description: `(${body.description.length} chars)` })}`);
-      return json(201, { web_url: `https://gitlab.example.com/group/project/-/merge_requests/1?source=${body.source_branch}` });
+      return json(201, { iid: 1, web_url: `https://gitlab.example.com/group/project/-/merge_requests/1?source=${body.source_branch}` });
+    }
+    // RCP_FAKE_MR_CONFLICT=1: GitLab reports every MR as conflicting with its target
+    if (method === 'GET' && /\/merge_requests\/\d+$/.test(pathname)) {
+      const conflict = process.env.RCP_FAKE_MR_CONFLICT === '1';
+      return json(200, { iid: 1, has_conflicts: conflict, detailed_merge_status: conflict ? 'conflict' : 'mergeable', merge_status: conflict ? 'cannot_be_merged' : 'can_be_merged' });
     }
     return json(404, { message: `fake gitlab: unsupported ${method} ${pathname}` });
   };

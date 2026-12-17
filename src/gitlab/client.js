@@ -363,7 +363,7 @@ async function createMergeRequest(
     if (!url) {
       throw new GitLabError('GitLab MR created but no web_url in response');
     }
-    return { url, raw: JSON.stringify(mr) };
+    return { url, iid: mr.iid, raw: JSON.stringify(mr) };
   } catch (error) {
     if (error instanceof GitLabError) {
       throw error;
@@ -372,7 +372,25 @@ async function createMergeRequest(
   }
 }
 
+// Whether GitLab says the MR conflicts with its target. GitLab computes it in the background right after the MR is created
+// ("checking"/"unchecked"), so it is polled a few times. Returns { state: 'conflict' | 'mergeable' | 'unknown', detail }:
+// only has_conflicts or detailed_merge_status "conflict" count (cannot_be_merged alone can have other causes).
+async function getMergeRequestConflict(config, iid, { attempts = 4, delayMs = 1500, sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const projectId = await getProjectPathId(config);
+  let last = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    last = await apiRequest(config, `/projects/${projectId}/merge_requests/${iid}`);
+    const detailed = last && last.detailed_merge_status;
+    if (last && (last.has_conflicts === true || detailed === 'conflict')) return { state: 'conflict', detail: detailed || last.merge_status || 'conflict' };
+    const pending = detailed ? ['checking', 'unchecked', 'preparing'].includes(detailed) : ['checking', 'unchecked'].includes(last && last.merge_status);
+    if (!pending) return { state: last && last.has_conflicts === false ? 'mergeable' : 'unknown', detail: detailed || (last && last.merge_status) || '' };
+    if (attempt < attempts - 1) await sleep(delayMs);
+  }
+  return { state: 'unknown', detail: (last && (last.detailed_merge_status || last.merge_status)) || '' };
+}
+
 module.exports = {
+  getMergeRequestConflict,
   checkAuthStatus,
   ensureAuthenticated,
   getProjectMembers,

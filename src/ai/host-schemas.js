@@ -151,7 +151,7 @@ const PLAN_SCHEMA = {
 };
 
 // One line of --json output (NDJSON)
-const EVENT_NAMES = ['plan', 'request', 'resolved', 'needs_decision', 'check_failed', 'summary', 'error'];
+const EVENT_NAMES = ['plan', 'request', 'resolved', 'needs_decision', 'check_failed', 'finding', 'summary', 'error'];
 const EVENTS_SCHEMA = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: EVENTS_SCHEMA_ID,
@@ -166,6 +166,7 @@ const EVENTS_SCHEMA = {
     { properties: { event: { const: 'resolved' }, request: { type: 'integer' }, file: { type: 'string' }, reused: { type: 'boolean' }, usable: { type: 'boolean' } }, required: ['file'], description: 'An answer was received (usable: it has the right shape; reused: it came from an earlier run) or a file was settled.' },
     { properties: { event: { const: 'needs_decision' }, prompt: { type: 'object' }, template: { type: 'object' } }, required: ['prompt', 'template'], description: 'A prompt has no answer: add template to the answers file and rerun. Exit code 3.' },
     { properties: { event: { const: 'check_failed' }, file: { type: 'string' }, check: { type: 'string' }, message: { type: 'string' }, request: { type: 'integer' }, retry: { type: 'integer' } }, required: ['check', 'message'], description: 'A deterministic check rejected an answer.' },
+    { properties: { event: { const: 'finding' }, task: { type: 'string' }, check: { type: 'string' }, severity: { enum: ['warn', 'block'] }, status: { enum: ['real', 'dismissed'] }, confirmed: { type: 'boolean' }, file: { type: 'string' }, line: { type: 'integer' }, detail: { type: 'string' }, reason: { type: 'string' }, url: { type: 'string' } }, required: ['task', 'check', 'severity', 'status', 'detail'], description: 'A pre-push extra check flagged something (check: missing-translations, phpunit-final-methods, release-overlap or the name of a release.checks entry). status: real (kept) or dismissed (false positive, with reason); confirmed: false when nobody was asked (no AI/agent), true when the AI or agent judged it. A real finding with severity block stops the task.' },
     { properties: { event: { const: 'summary' }, results: { type: 'array' }, counts: { type: 'object' } }, required: ['results', 'counts'], description: 'The end of the run.' },
     { properties: { event: { const: 'error' }, code: { type: 'string' }, message: { type: 'string' }, exitCode: { type: 'integer' } }, required: ['message'], description: 'The run stopped with an error.' }
   ]

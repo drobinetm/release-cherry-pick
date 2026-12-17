@@ -32,6 +32,7 @@ const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
 const { resolveArbiterBranch } = require('../git/arbiter-input');
 const { verifyFindings } = require('./verify-findings');
+const { runExtraChecks } = require('../git/extra-checks');
 const { filterNeedsNotOnBase } = require('../git/base-needs');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
@@ -328,6 +329,21 @@ async function runRelease(options = {}) {
 
   // Process each branch
   const releaseStatus = new ReleaseStatus();
+  // After an MR is created: does GitLab say it conflicts with its target? Reported as a note and a "finding" event (never blocks:
+  // the MR exists already, and fixing it is for a person: merge or rebase the target into the release branch, no force-push).
+  const reportMrConflict = async (taskId, mr, targetBranch) => {
+    if (!mr || !mr.iid) return;
+    try {
+      const result = await gitlab.getMergeRequestConflict(config, mr.iid);
+      if (result.state !== 'conflict') return;
+      const detail = `the merge request conflicts with ${targetBranch}: GitLab cannot merge it as it is (${mr.url}); a person has to bring ${targetBranch} into the release branch and resolve it`;
+      releaseStatus.addNote(taskId, `[mr-conflict] ${detail}`);
+      logger.warn(`${taskId}: [mr-conflict] ${detail}`);
+      events.emit({ event: 'finding', task: taskId, check: 'mr-conflict', severity: 'warn', status: 'real', confirmed: false, detail, url: mr.url });
+    } catch (error) {
+      logger.warn(`${taskId}: could not check whether the MR conflicts with ${targetBranch}: ${error.message}`);
+    }
+  };
   // Release branches this run produced, by task: a dependent task is stacked on them (its MR targets the base's release branch)
   const releasedBranches = new Map();
   const branchHasFile = (branch, file) => git.raw(['cat-file', '-e', `${branch}:${file}`]).then(() => true, () => false);
@@ -759,6 +775,7 @@ async function runRelease(options = {}) {
                   members: projectMembers
                 });
                 mrLink = mr.url;
+                await reportMrConflict(taskId, mr, stagingBranch);
               } catch (error) {
                 if (signal.interrupted) return outcome('INTERRUPTED');
                 if (answers.isRunStopper(error)) throw error;
@@ -1094,6 +1111,40 @@ async function runRelease(options = {}) {
             releaseStatus.addNote(taskId, decision.note);
             releaseStatus.addReview(taskId, { files: parity.unexplained.map(path => ({ path, reason: 'differs from the source branch with no explanation (hunks may be missing); you accepted it' })) });
           }
+          // Pre-push checks that only report (translations, PHPUnit, overlapping releases, release.checks): whoever decides (the AI or the
+          // agent) confirms or dismisses each finding; a confirmed finding with severity "block" stops the task, the rest become notes.
+          if (options.extraChecks !== false) {
+            const extraBase = base ? await git.raw(['rev-parse', '--verify', `origin/${base}`]).then(out => (String(out).trim() ? `origin/${base}` : base), () => base) : null;
+            const extra = await runExtraChecks({ git, config, releaseBranch: releaseBranch.branch, stagingBranch, baseRef: extraBase, taskId });
+            if (extra.findings.length > 0) {
+              const verified = await verifyFindings({
+                gate: aiGate, taskId, step: 'extra checks', budget: aiGate.budget, maxCalls: limitsFromConfig(config, aiGate.capabilities).maxCalls,
+                findings: extra.findings
+              });
+              const emitFinding = (finding, status, reason) => events.emit({
+                event: 'finding', task: taskId, check: finding.check, severity: finding.severity, status, confirmed: verified.asked, file: finding.file,
+                ...(finding.line ? { line: finding.line } : {}), detail: finding.detail, ...(reason ? { reason } : {})
+              });
+              for (const finding of verified.real) emitFinding(finding, 'real');
+              for (const item of verified.dismissed) {
+                emitFinding(item.finding, 'dismissed', item.reason);
+                releaseStatus.addReview(taskId, { files: [{ path: item.finding.file, reason: `flagged by the ${item.finding.check} check, judged a false positive: ${item.reason}` }] });
+              }
+              if (verified.dismissed.length > 0) releaseStatus.addNote(taskId, `${verified.dismissed.length} finding(s) of the extra checks were dismissed as false positives (see the review list)`);
+              for (const finding of verified.real.slice(0, 10)) {
+                releaseStatus.addNote(taskId, `[${finding.check}] ${finding.file}${finding.line ? `:${finding.line}` : ''}: ${finding.detail}`);
+                logger.warn(`${taskId}: [${finding.check}] ${finding.file}: ${finding.detail}`);
+              }
+              if (verified.real.length > 10) releaseStatus.addNote(taskId, `... and ${verified.real.length - 10} more finding(s) of the extra checks`);
+              const blocking = verified.real.filter(finding => finding.severity === 'block');
+              if (blocking.length > 0) {
+                releaseStatus.markBlocked(taskId, releaseBranch.branch, [], `Blocked by release.checks: ${blocking.slice(0, 5).map(finding => `[${finding.check}] ${finding.file}: ${finding.detail}`).join('; ')}`);
+                emptyBranches.push(createdBranch);
+                unfinishedBranch = null;
+                return outcome('BLOCKED', releaseBranch.branch);
+              }
+            }
+          }
           // What a person should look at after the run: the source to compare with, the arbiter used, commits skipped as already applied,
           // and the files that differ from the source for a known reason
           releaseStatus.addReview(taskId, {
@@ -1169,6 +1220,7 @@ async function runRelease(options = {}) {
                 ownership: cherryPickResult.ownershipReport || null,
               });
               mrLink = mr.url;
+              await reportMrConflict(taskId, mr, base || stagingBranch);
             } catch (error) {
               if (signal.interrupted) return outcome('INTERRUPTED');
               if (answers.isRunStopper(error)) throw error;

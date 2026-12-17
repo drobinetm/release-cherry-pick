@@ -47,6 +47,7 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--accept-ai-decisions') options.acceptAiDecisions = true;
   else if (arg === '--no-keep-on-conflict') options.keepOnConflict = false;
   else if (arg === '--no-closure') options.closure = false;
+  else if (arg === '--no-extra-checks') options.extraChecks = false;
   else if (arg === '--ai-resolve') options.aiResolve = true;
   else if (arg === '--no-ai-resolve') options.aiResolve = false;
   else if (arg === '--with-dependencies') options.withDependencies = true;

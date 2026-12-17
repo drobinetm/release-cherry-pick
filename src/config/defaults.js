@@ -87,6 +87,17 @@ const defaultConfig = {
     orphanToResolver: false,
     useArbiter: false,
     arbiterBranch: 'develop',
+    // Checks that run on what the release adds before anything is pushed. They only report: with an AI or an invoking agent, each
+    // finding is confirmed or dismissed by it (with a reason); without one it stays a warning. Built-in: missing-translations (lang
+    // keys the code uses that no lang file defines), phpunit-final-methods (test helpers named like a final PHPUnit method),
+    // release-overlap (files shared with other release/* branches active in the last overlapDays days). --no-extra-checks skips all.
+    builtinChecks: ['missing-translations', 'phpunit-final-methods', 'release-overlap'],
+    overlapDays: 60,
+    // Method names treated as final in PHPUnit's TestCase; empty = the built-in list
+    phpunitFinalMethods: [],
+    // Your own checks over the lines the release adds: { name, pattern (regex), files (globs, optional), severity ("warn" | "block"),
+    // message }. "block" stops the task as BLOCKED when the finding is confirmed.
+    checks: [],
     branches: []
   }
 };

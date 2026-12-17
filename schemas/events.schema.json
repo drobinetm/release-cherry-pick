@@ -16,6 +16,7 @@
         "resolved",
         "needs_decision",
         "check_failed",
+        "finding",
         "summary",
         "error"
       ]
@@ -142,6 +143,57 @@
         "message"
       ],
       "description": "A deterministic check rejected an answer."
+    },
+    {
+      "properties": {
+        "event": {
+          "const": "finding"
+        },
+        "task": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "warn",
+            "block"
+          ]
+        },
+        "status": {
+          "enum": [
+            "real",
+            "dismissed"
+          ]
+        },
+        "confirmed": {
+          "type": "boolean"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "check",
+        "severity",
+        "status",
+        "detail"
+      ],
+      "description": "A pre-push extra check flagged something (check: missing-translations, phpunit-final-methods, release-overlap or the name of a release.checks entry). status: real (kept) or dismissed (false positive, with reason); confirmed: false when nobody was asked (no AI/agent), true when the AI or agent judged it. A real finding with severity block stops the task."
     },
     {
       "properties": {
