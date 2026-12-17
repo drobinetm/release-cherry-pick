@@ -4,6 +4,7 @@ const { createGit } = require('./instance');
 const logger = require('../utils/logger');
 const { GitError } = require('../utils/errors');
 const { listUnmergedFiles } = require('./conflict-context');
+const { active: commitContextActive, getCommitContext, runCommitGit, addTrailersToPendingMessage } = require('./commit-context');
 
 const git = createGit();
 
@@ -14,7 +15,16 @@ const git = createGit();
 // resolution (the commit is then continued and the series goes on), or anything else to leave the
 // conflict as it is: the cherry-pick is aborted, as it always was without the callback, and what it
 // returned is kept in the conflict entry (`resolution`).
-async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commitsToPick = null, { resolveConflict = null } = {}) {
+// A cherry-pick, honouring the task's commit context (trailers and hook environment, see commit-context.js) and, unless
+// `directoryRenames` is on, with git's directory-rename detection off: a new file in a directory that staging moved elsewhere is
+// otherwise redirected there and reported as a conflict that is not one.
+function runCherryPick(args, { directoryRenames = false, edit = false } = {}) {
+  const config = directoryRenames ? [] : ['-c', 'merge.directoryRenames=false'];
+  if (commitContextActive()) return runCommitGit([...config, 'cherry-pick', ...args], { edit });
+  return git.raw([...config, 'cherry-pick', ...args]);
+}
+
+async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commitsToPick = null, { resolveConflict = null, directoryRenames = false } = {}) {
   logger.info(`Cherry-picking from ${sourceBranch}`);
 
   try {
@@ -37,7 +47,8 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
     for (const [index, commit] of commits.entries()) {
       try {
         // simple-git has no dedicated cherryPick() method; use raw() for the actual git command.
-        await git.raw(['cherry-pick', commit.hash]);
+        const trailers = getCommitContext().trailers.length > 0;
+        await runCherryPick([...(trailers ? ['--edit'] : []), commit.hash], { directoryRenames, edit: trailers });
         pickedCount++;
         logger.info(`Cherry-picked: ${commit.message.substring(0, 50)}...`);
       } catch (error) {
@@ -48,7 +59,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
           // this commit's changes are already present in the current tree (e.g. the same fix
           // landed some other way). Skip it and keep going — nothing to resolve here.
           logger.warn(`Commit ${commit.hash} is already applied (empty diff) — skipping: ${commit.message.substring(0, 60)}`);
-          await git.raw(['cherry-pick', '--skip']);
+          await runCherryPick(['--skip'], { directoryRenames });
           emptyCount++;
           skipped.push({ hash: commit.hash, message: commit.message, why: 'applied cleanly but changed nothing: already on the release' });
         } else if (error.message.includes('CONFLICT') || conflictedFiles.length > 0) {
@@ -61,7 +72,7 @@ async function cherryPickCommits(sourceBranch, taskId, baseBranch = null, commit
             try {
               resolution = await resolveConflict({ commit, commits, index, files: conflictedFiles });
               if (resolution && resolution.resolved) {
-                const outcome = await finishResolvedCommit();
+                const outcome = await finishResolvedCommit({ directoryRenames });
                 if (outcome === 'skipped') {
                   emptyCount++;
                   skipped.push({ hash: commit.hash, message: commit.message, why: 'became empty after the conflict resolution: already on the release' });
@@ -194,13 +205,14 @@ async function getBranchCommits(sourceBranch, baseBranch, { sourceRef = `origin/
 
 // Completes a cherry-pick whose conflicts were resolved and staged. When the resolution leaves
 // nothing to commit (the commit's change was already there) git can't continue it: skip instead.
-async function finishResolvedCommit() {
+async function finishResolvedCommit({ directoryRenames = false } = {}) {
   const staged = (await git.raw(['diff', '--cached', '--name-only'])).trim();
   if (staged === '') {
-    await git.raw(['cherry-pick', '--skip']);
+    await runCherryPick(['--skip'], { directoryRenames });
     return 'skipped';
   }
-  await git.raw(['cherry-pick', '--continue']);
+  await addTrailersToPendingMessage(git);
+  await runCherryPick(['--continue'], { directoryRenames, edit: getCommitContext().trailers.length > 0 });
   return 'picked';
 }
 

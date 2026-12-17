@@ -40,6 +40,13 @@
         }
       }
     },
+    "baseChecks": {
+      "type": "array",
+      "description": "release.baseChecks run once on the clean base: [{ name, command, status: passed | failed | not-run, detail }]. failed = it already fails on the base, before any change.",
+      "items": {
+        "type": "object"
+      }
+    },
     "tasks": {
       "type": "array",
       "items": {
@@ -128,6 +135,21 @@
               "null"
             ],
             "description": "Strategy commits: selected, byReason, alreadyOnBase, hubs."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Things to know before releasing: a commit-msg hook that asks for a \"No-tests:\" line, hook environment set with --commit-env, other tasks whose commits the branch carries."
+          },
+          "commitContext": {
+            "type": "object",
+            "description": "trailers and env the task's commits will carry (--commit-trailer, --commit-env)."
+          },
+          "timeline": {
+            "type": "object",
+            "description": "order: [{ task, commits, first, last }] of the tagged commits of the source branch not on the base, entangled: [{ task, before, between, after, mustReleaseFirst }], untagged."
           },
           "expectedConflicts": {
             "type": "array",

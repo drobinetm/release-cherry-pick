@@ -6,6 +6,18 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- `--commit-trailer "[TASK:]Key=value"` (e.g. `No-tests=<reason>`) adds a trailer line to the commits the tool makes, and `--commit-env "[TASK:]NAME=value"` sets an environment variable for those commits and their hooks, per task. Both are shown in the plan, the log and the summary, never applied silently. The plan warns when `.husky` has a `No-tests` rule and no trailer was given.
+- `release.baseChecks`: commands that `--plan` runs once on the clean base; one that already fails there is reported (`baseChecks` in the plan) before any commit fails because of it.
+- The plan shows, per task, the order of the tagged commits of the source branch (`timeline`) and warns (`warnings`) when it carries another task's commits before its own (it cannot go out without that task) or after.
+- `release.directoryRenames` (default `false`).
+
+### Fixed
+
+- Cherry-picks run with `merge.directoryRenames=false`: a new file under a directory that staging moved is no longer redirected there and reported as a conflict (`UA`) that is not one.
+- A task stopped by `needs_dependency` is rolled back whole (no partial branch kept, local branch deleted, tree back on the base).
+
 ## [1.12.0] - 2026-12-17
 
 ### Added

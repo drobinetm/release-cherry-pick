@@ -73,6 +73,8 @@ function validateConfig(config, source = 'configuration') {
     expect(release.mrLanguage, 'release.mrLanguage', value => value === 'en' || value === 'es', '"en" or "es"');
     expect(release.mrSquash, 'release.mrSquash', isBoolean, 'true or false');
     expect(release.mrRemoveSourceBranch, 'release.mrRemoveSourceBranch', isBoolean, 'true or false');
+    expect(release.directoryRenames, 'release.directoryRenames', isBoolean, 'true or false');
+    expect(release.baseChecks, 'release.baseChecks', value => Array.isArray(value) && value.every(item => item && typeof item === 'object' && isNonEmptyString(item.name) && Array.isArray(item.command) && item.command.length > 0 && item.command.every(part => typeof part === 'string' && part !== '') && (item.timeoutSeconds === undefined || (Number.isInteger(item.timeoutSeconds) && item.timeoutSeconds >= 1))), 'a list of { name, command: ["program", "arg"...], timeoutSeconds? }');
     expect(release.verifyCommands, 'release.verifyCommands', isStringArray, 'a list of commands, e.g. ["php -l {file}"]');
     expect(release.closureHubThreshold, 'release.closureHubThreshold', v => Number.isInteger(v) && v >= 1, 'a positive integer');
     expect(release.closureOwnedPercent, 'release.closureOwnedPercent', v => Number.isInteger(v) && v >= 0 && v <= 100, 'an integer between 0 and 100');

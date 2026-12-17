@@ -17,6 +17,8 @@ const gitlab = require('../gitlab/client');
 const { configureGitCredentials } = require('../git/git-auth');
 const { selectReviewer } = require('../gitlab/reviewer-selector');
 const { createMR, buildMrExtras } = require('../gitlab/mr-creator');
+const { runBaseChecks } = require('../git/base-checks');
+const { parseTaskSpecs, contextForTask, setCommitContext, getCommitContext, detectCommitHooks } = require('../git/commit-context');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
 const { offerDocs } = require('../doc/docs-flow');
@@ -166,6 +168,8 @@ async function runRelease(options = {}) {
   if (hostMode) config = { ...config, ai: { ...config.ai, enabled: false } };
   // MR options of this run: they win over release.mrSquash / release.mrRemoveSourceBranch, and add to the title and the description
   const mrExtras = buildMrExtras(options);
+  // Trailers and hook environment of the commits, per task (see git/commit-context.js)
+  const commitSpecs = { trailers: parseTaskSpecs(options.commitTrailer, '--commit-trailer'), env: parseTaskSpecs(options.commitEnv, '--commit-env') };
   if (options.mrSquash !== undefined || options.mrRemoveSourceBranch !== undefined) {
     config = { ...config, release: { ...config.release, ...(options.mrSquash !== undefined ? { mrSquash: options.mrSquash } : {}), ...(options.mrRemoveSourceBranch !== undefined ? { mrRemoveSourceBranch: options.mrRemoveSourceBranch } : {}) } };
   }
@@ -407,7 +411,7 @@ async function runRelease(options = {}) {
     // When the cherry-pick conflicts because the task builds on other unreleased work, and the user
     // agrees, those dependencies are released first (recursively, `chain` guards against cycles
     // and `depth` against runaway chains) and the task is retried on top of them.
-    const processTask = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
+    const processTaskInner = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
       const { taskId } = branchInfo;
       answers.setTask(taskId);
       // A task that failed halfway must not leave staged files behind for this one (the run began on a clean tree)
@@ -503,7 +507,7 @@ async function runRelease(options = {}) {
         if (signal.interrupted) return outcome('INTERRUPTED');
         // --plan stops here: everything it needs is known and nothing was created
         if (planMode) {
-          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base, lookupMrs: gitlab.getToken(config) ? (branch) => gitlab.findMergeRequestsBySourceBranch(config, branch) : null }));
+          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base, lookupMrs: gitlab.getToken(config) ? (branch) => gitlab.findMergeRequestsBySourceBranch(config, branch) : null, commitContext: contextForTask(taskId, commitSpecs), commitHooks: detectCommitHooks(process.cwd()) }));
           return outcome('PLANNED');
         }
 
@@ -898,7 +902,7 @@ async function runRelease(options = {}) {
           };
           let cherryPickResult = strategy === 'files' && ownershipPlan
             ? await applyByFiles()
-            : await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict });
+            : await cherryPickCommits(branchInfo.branchName, taskId, stagingBranch, commits, { resolveConflict, directoryRenames: Boolean(config.release.directoryRenames) });
           if (signal.interrupted) return outcome('INTERRUPTED');
 
           failure: if (!cherryPickResult.success) {
@@ -976,9 +980,16 @@ async function runRelease(options = {}) {
                 cherryPickResult = snapped;
                 break failure;
               }
-              const keptBranch = await keepPartialBranch(cherryPickResult);
+              // A task that depends on unreleased work is rolled back whole: nothing partial is kept (it would be a release that cannot
+              // work), the half-built local branch is deleted and the tree goes back to the base
+              const dependencyStop = Boolean(aiOutcome && aiOutcome.kind === 'needs_dependency');
+              const keptBranch = dependencyStop ? false : await keepPartialBranch(cherryPickResult);
               if (!keptBranch) emptyBranches.push(createdBranch);
               unfinishedBranch = null;
+              if (dependencyStop) {
+                await discardTrackedChanges();
+                logger.info(`${taskId}: rolled back, the local branch ${createdBranch} will be deleted and nothing was pushed`);
+              }
               if (aiOutcome && aiOutcome.kind === 'needs_dependency') {
                 // Depends on work that isn't on the release branch and can't be found: never stub it
                 const symbols = (aiOutcome.missingSymbols || []).join(', ');
@@ -1295,6 +1306,30 @@ async function runRelease(options = {}) {
       }
     };
 
+    // Each task makes its commits with its own trailers and hook environment, which are never silent: logged and noted. A task released
+    // as the dependency of another restores the context of the one that asked for it.
+    const processTask = async (branchInfo, taskOptions) => {
+      const previous = getCommitContext();
+      const context = contextForTask(branchInfo.taskId, commitSpecs);
+      if (!planMode) {
+        for (const trailer of context.trailers) {
+          logger.warn(`${branchInfo.taskId}: commits get the trailer "${trailer.name}: ${trailer.value}" (--commit-trailer)`);
+          releaseStatus.addNote(branchInfo.taskId, `Commit trailer added by --commit-trailer: ${trailer.name}: ${trailer.value}`);
+        }
+        for (const [name, value] of Object.entries(context.env)) {
+          const shown = `${name}=${value.length > 40 ? `${value.slice(0, 40)}...` : value}`;
+          logger.warn(`${branchInfo.taskId}: the hooks of its commits run with ${shown} (--commit-env)`);
+          releaseStatus.addNote(branchInfo.taskId, `Hooks of its commits ran with ${shown} (--commit-env): checks they would have run were skipped on purpose`);
+        }
+      }
+      setCommitContext(context);
+      try {
+        return await processTaskInner(branchInfo, taskOptions);
+      } finally {
+        setCommitContext(previous);
+      }
+    };
+
     for (const branchInfo of branches) {
       if (signal.interrupted) break;
       if (releasedBranches.has(branchInfo.taskId)) continue; // already released as the base of another task
@@ -1318,7 +1353,7 @@ async function runRelease(options = {}) {
   if (planMode) {
     const seen = new Set();
     const questions = [...(prompts ? prompts.recorded : []), ...plannedQuestions(plans, { strategy: defaultStrategy, hostOrAi: aiModeName !== 'none' })].filter(question => !seen.has(question.key) && seen.add(question.key));
-    const plan = { schema: PLAN_SCHEMA_ID, generatedAt: new Date().toISOString(), strategy: defaultStrategy, ai: { mode: aiModeName }, tasks: plans, questions, answersTemplate: answersTemplate(questions) };
+    const plan = { schema: PLAN_SCHEMA_ID, generatedAt: new Date().toISOString(), strategy: defaultStrategy, ai: { mode: aiModeName }, baseChecks: await runBaseChecks({ git, config, stagingBranch: config.git.stagingBranch }), tasks: plans, questions, answersTemplate: answersTemplate(questions) };
     if (prompts) prompts.restore();
     events.emit({ event: 'plan', plan });
     logger.log(formatPlan(plan));

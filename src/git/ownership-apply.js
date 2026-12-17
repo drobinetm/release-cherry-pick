@@ -11,6 +11,7 @@ const { importsOf, namespaceOf, qualify, constantsIn, definesConstant } = requir
 const { needsHuman } = require('../workflow/conflict-resolution');
 const { merge3, unifiedDiff, isInside, isBinary } = require('./snapshot');
 const { GitError } = require('../utils/errors');
+const { commitWithContext } = require('./commit-context');
 
 // File-ownership strategy, apply side (see ownership.js for how the sets are computed). The code here only
 // PREPARES and VERIFIES: whatever does not merge cleanly (an owned file that also changed on the release
@@ -457,7 +458,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     result.stop = stops.find(stop => stop.kind === 'needs_dependency') || stops[0] || null;
     result.reason = `${result.pending.length} file(s) need a person or more work: ${result.pending.map(item => item.file).join(', ')}`;
     if (keepPartial && (await git.raw(['diff', '--cached', '--name-only'])).trim() !== '') {
-      await git.commit(`[${taskId}] files of the task (partial: ${result.pending.length} file(s) still pending)`);
+      await commitWithContext(git, `[${taskId}] files of the task (partial: ${result.pending.length} file(s) still pending)`);
       result.partial = true;
     }
     return result;
@@ -480,7 +481,7 @@ async function applyOwnership({ git, cwd, sourceRef, stagingBranch, taskId, base
     result.reason = "the task's files are already on the release branch";
     return result;
   }
-  await git.commit(`[${taskId}] files of the task (${ownership.owned.size} owned, ${ownership.shared.size} shared with only the task's hunks)`);
+  await commitWithContext(git, `[${taskId}] files of the task (${ownership.owned.size} owned, ${ownership.shared.size} shared with only the task's hunks)`);
   result.success = true;
   return result;
 }

@@ -64,6 +64,12 @@ const defaultConfig = {
     defaultLabels: [],
     mrSquash: true,
     mrRemoveSourceBranch: true,
+    // Let git detect directory renames while cherry-picking (off by default: a new file in a directory that staging moved elsewhere
+    // is otherwise redirected there and reported as a conflict that is not one)
+    directoryRenames: false,
+    // Commands that must pass on the CLEAN base, run by --plan once when the working tree is the base: [{ name, command: ["vendor/bin/phpstan", "analyse"], timeoutSeconds }].
+    // A failure there is reported as "fails on the base" (commits that go through a hook running it will fail whatever they change). No shell.
+    baseChecks: [],
     // Commands run for every file the AI resolved, before the cherry-pick continues: "php -l {file}"
     // ({file} is replaced by the path; no shell, so no pipes). Empty = no check.
     verifyCommands: [],

@@ -7,6 +7,7 @@ const { computeOwnership } = require('../git/ownership');
 const { analyzePrerequisites, describePrerequisites } = require('../git/prerequisites');
 const { filterNeedsNotOnBase } = require('../git/base-needs');
 const { enrichPrerequisites } = require('../git/dependency-state');
+const { analyzeInterleaving, describeInterleaving } = require('../git/interleaving');
 const { PLAN_SCHEMA_ID } = require('../ai/host-schemas');
 
 // --plan: everything that can be known WITHOUT creating anything (no branch, no commit, no file written): the commits chosen, the
@@ -94,7 +95,7 @@ async function attachPrerequisites(plan, { git, sourceRef, stagingBranch, taskId
 // One task of the plan. `commits`: the chosen commits ([{ hash, message|subject }]); `closure`: by-commits closure or null
 // `base`: the release branch this one is stacked on (--base), or null: what it carries is not missing
 // `lookupMrs(branch)`: the merge requests of a source branch (see gitlab/client.js), or null when there is no way to ask.
-async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base = null, lookupMrs = null }) {
+async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base = null, lookupMrs = null, commitContext = null, commitHooks = null }) {
   const taskId = branchInfo.taskId;
   const sourceRef = branchInfo.sourceRef || `origin/${branchInfo.branchName}`;
   const plan = {
@@ -111,12 +112,25 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
     prerequisites: null,
     closure: null,
     expectedConflicts: [],
+    warnings: [],
     checks: { parity: 'after-apply', schema: 'after-apply' }
   };
   if (!commits || commits.length === 0) {
     plan.status = 'no-commits';
     return plan;
   }
+  // What the commits of this task will carry: shown here so nothing is applied silently
+  if (commitContext && (commitContext.trailers.length > 0 || Object.keys(commitContext.env).length > 0)) {
+    plan.commitContext = { trailers: commitContext.trailers.map(item => `${item.name}: ${item.value}`), env: Object.keys(commitContext.env).map(name => `${name}=${commitContext.env[name]}`) };
+    for (const name of Object.keys(commitContext.env)) plan.warnings.push(`its commits will run their hooks with ${name}=${commitContext.env[name]} (--commit-env): the checks that variable skips will not run`);
+  }
+  if (commitHooks && commitHooks.requireTests && !(commitContext && commitContext.trailers.some(item => /^no-tests$/i.test(item.name)))) {
+    plan.warnings.push(`the repository has a commit-msg hook that asks for a "No-tests: <reason>" line (${commitHooks.files.join(', ')}): a commit that changes code without a test is rejected and the run stops; pass --commit-trailer "${taskId}:No-tests=<reason>" if the team agrees`);
+  }
+  // The order of the tagged commits of the source branch: a branch built on, or woven with, another task's commits
+  const timeline = await analyzeInterleaving({ git, sourceRef, stagingBranch, taskId });
+  if (timeline.order.length > 0) plan.timeline = { order: timeline.order, entangled: timeline.entangled, untagged: timeline.untagged };
+  plan.warnings.push(...describeInterleaving(timeline, taskId));
   if (strategy === 'files') {
     const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: commits.map(commit => ({ hash: commit.hash, message: commit.message || commit.subject })) });
     plan.ownership = summarizeOwnership(ownership);
@@ -162,6 +176,9 @@ function answersTemplate(questions) {
 
 function formatPlan(plan) {
   const lines = [`Release plan (nothing was created): ${plan.tasks.length} task(s), strategy ${plan.strategy}, AI ${plan.ai.mode}`];
+  for (const check of plan.baseChecks || []) {
+    lines.push(check.status === 'failed' ? `BASE CHECK FAILED: ${check.name} already fails on the base, before any change (commits that run it through a hook will fail whatever they change): ${String(check.detail).split('\n').slice(-3).join(' | ')}` : `base check ${check.name}: ${check.status}${check.detail ? ` (${check.detail})` : ''}`);
+  }
   for (const task of plan.tasks) {
     lines.push('', `${task.task}: ${task.status}${task.reason ? ` — ${task.reason}` : ''}`);
     if (task.status === 'no-branch') continue;
@@ -182,6 +199,8 @@ function formatPlan(plan) {
       }
       for (const step of (task.prerequisites.proposal && task.prerequisites.proposal.steps) || []) lines.push(`    ${step.order}. ${step.action}`);
     }
+    for (const warning of task.warnings || []) lines.push(`  WARNING: ${warning}`);
+    if (task.timeline && task.timeline.order.length > 1) lines.push(`  commit order on the source branch (oldest first): ${task.timeline.order.map(item => `${item.task} x${item.commits}`).join(' -> ')}`);
     if (task.closure) lines.push(`  closure: ${task.closure.selected} commit(s) ${JSON.stringify(task.closure.byReason)}`);
     if (task.expectedConflicts.length > 0) {
       lines.push(`  expected to conflict (${task.expectedConflicts.length}):`);

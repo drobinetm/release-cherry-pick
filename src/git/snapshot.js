@@ -9,6 +9,7 @@ const { readBlob, findOrphanHunks, describeOrphans } = require('./conflict-conte
 const { describeArbiter } = require('./arbiter-input');
 const { isLockOrGeneratedFile } = require('../ai/conflict-result');
 const { GitError } = require('../utils/errors');
+const { commitWithContext } = require('./commit-context');
 
 // "Snapshot" strategy: when the commits of a task cannot be applied one by one (renamed or moved
 // trees, intermediate states that don't exist on the base), apply the FINAL state of the files they
@@ -200,7 +201,7 @@ async function applySnapshot({ git, cwd, sourceRef, stagingBranch, taskId, baseB
     result.reason = 'the final state of the task\'s files is already on the release branch';
     return result;
   }
-  await git.commit(`[${taskId}] snapshot of the task's final state (${result.files.length} file(s))`);
+  await commitWithContext(git, `[${taskId}] snapshot of the task's final state (${result.files.length} file(s))`);
   result.success = true;
   return result;
 }

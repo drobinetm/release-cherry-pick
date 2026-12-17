@@ -126,6 +126,7 @@ const PLAN_SCHEMA = {
     generatedAt: { type: 'string' },
     strategy: { enum: ['files', 'commits'] },
     ai: { type: 'object', required: ['mode'], properties: { mode: { enum: ['host', 'provider', 'none'] } } },
+    baseChecks: { type: 'array', description: 'release.baseChecks run once on the clean base: [{ name, command, status: passed | failed | not-run, detail }]. failed = it already fails on the base, before any change.', items: { type: 'object' } },
     tasks: {
       type: 'array',
       items: {
@@ -140,6 +141,9 @@ const PLAN_SCHEMA = {
           prerequisites: { type: ['object', 'null'], description: 'Code the task\'s hunks need that only other commits add: needs (kind, name, file, expected, introducedBy, taskId), tasks, untagged, branches (the closest foundations first), closest, releases (a release that already carries it), dependencies ([{ branch, task, inStaging, mergedInDevelopOnly, mr: { iid, state, url, targetBranch } | null, mrChecked, existingRelease, missingSymbols }]), proposal (steps: release the dependency first, then the task stacked on it with --base) and a human summary. The task is then "blocked-dependency". When present the real run stops (prompt prerequisites, default stop) unless told otherwise.' },
           ownership: { type: ['object', 'null'], description: 'Strategy files: owned (file, reason), shared (file, hunks, commits), addAdd, leftOut (total, byReason), unresolved, warnings.' },
           closure: { type: ['object', 'null'], description: 'Strategy commits: selected, byReason, alreadyOnBase, hubs.' },
+          warnings: { type: 'array', items: { type: 'string' }, description: 'Things to know before releasing: a commit-msg hook that asks for a "No-tests:" line, hook environment set with --commit-env, other tasks whose commits the branch carries.' },
+          commitContext: { type: 'object', description: 'trailers and env the task\'s commits will carry (--commit-trailer, --commit-env).' },
+          timeline: { type: 'object', description: 'order: [{ task, commits, first, last }] of the tagged commits of the source branch not on the base, entangled: [{ task, before, between, after, mustReleaseFirst }], untagged.' },
           expectedConflicts: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, kind: { type: 'string' }, why: { type: 'string' } } } },
           checks: { type: 'object', description: 'parity and schema are evaluated after the release branch exists ("after-apply").' }
         }
