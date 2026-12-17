@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-17
+
 ### Added
 
 - Extra checks before the push, over the lines the release adds. They only report: with an AI or an invoking agent each finding is confirmed or dismissed with a reason (request `kind: verify`, `input.step: "extra checks"`, `input.findings[].check`), without one it stays a warning; only a confirmed finding of a `release.checks` entry with `severity: "block"` stops the task (BLOCKED). Built-in (`release.builtinChecks`, all on by default): `missing-translations` (dotted lang keys the new code uses that no `lang/` file of the release defines), `phpunit-final-methods` (test helpers named like a final PHPUnit 10+ `TestCase` method; list in `release.phpunitFinalMethods`, not verified against a live install) and `release-overlap` (files shared with other `origin/release/*` branches active in the last `release.overlapDays` days, default 60). Your own: `release.checks` `{ name, pattern, files?, severity?, message? }`. `release --no-extra-checks` skips them for a run; `config --init` asks for `builtinChecks` and `overlapDays`.
