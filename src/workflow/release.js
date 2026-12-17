@@ -16,7 +16,7 @@ const { cherryPickCommits, getCommitsToCherryPick, getBranchCommits, findLooseTa
 const gitlab = require('../gitlab/client');
 const { configureGitCredentials } = require('../git/git-auth');
 const { selectReviewer } = require('../gitlab/reviewer-selector');
-const { createMR } = require('../gitlab/mr-creator');
+const { createMR, buildMrExtras } = require('../gitlab/mr-creator');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
 const { offerDocs } = require('../doc/docs-flow');
@@ -164,6 +164,11 @@ async function runRelease(options = {}) {
   }
   // MR titles and descriptions never go to the agent: they use the template
   if (hostMode) config = { ...config, ai: { ...config.ai, enabled: false } };
+  // MR options of this run: they win over release.mrSquash / release.mrRemoveSourceBranch, and add to the title and the description
+  const mrExtras = buildMrExtras(options);
+  if (options.mrSquash !== undefined || options.mrRemoveSourceBranch !== undefined) {
+    config = { ...config, release: { ...config.release, ...(options.mrSquash !== undefined ? { mrSquash: options.mrSquash } : {}), ...(options.mrRemoveSourceBranch !== undefined ? { mrRemoveSourceBranch: options.mrRemoveSourceBranch } : {}) } };
+  }
   const hostLabel = `the invoking agent${aiGate.hostAgent ? ` (${aiGate.hostAgent})` : ''}`;
 
   // Dry run: everything happens locally; nothing is pushed and no MR is created (--dry-run or release.dryRun)
@@ -796,7 +801,8 @@ async function runRelease(options = {}) {
                   description: branchInfo.description,
                   commits: listed,
                   reviewers,
-                  members: projectMembers
+                  members: projectMembers,
+                  ...mrExtras
                 });
                 mrLink = mr.url;
                 await reportMrConflict(taskId, mr, stagingBranch);
@@ -1242,6 +1248,7 @@ async function runRelease(options = {}) {
                 aiResolved: cherryPickResult.aiResolved,
                 snapshot: cherryPickResult.snapshot || null,
                 ownership: cherryPickResult.ownershipReport || null,
+                ...mrExtras
               });
               mrLink = mr.url;
               await reportMrConflict(taskId, mr, base || stagingBranch);

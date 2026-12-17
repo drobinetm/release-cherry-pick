@@ -1,7 +1,8 @@
 'use strict';
 
+const fs = require('fs');
 const logger = require('../utils/logger');
-const { GitLabError } = require('../utils/errors');
+const { GitLabError, ConfigError } = require('../utils/errors');
 const gitlab = require('./client');
 const { generateMRTitleAndDescription } = require('./ai-description');
 const { AI_LABEL, AI_DECIDED_LABEL, touchedByAi, hasDecided, buildAiReportSection, buildAiDecidedSection } = require('../report/ai-report');
@@ -66,7 +67,25 @@ function buildOwnershipSection(report, language = 'en') {
   return `${lines.join('\n')}\n`;
 }
 
-async function createMR(config, { sourceBranch, targetBranch, taskId, description, taskBranch = '', commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null, ownership = null }) {
+// --mr-title-prefix / --mr-description-append(-file) -> { titlePrefix, descriptionAppend } (both '' when not given)
+function buildMrExtras(options = {}) {
+  let append = options.mrDescriptionAppend ? String(options.mrDescriptionAppend) : '';
+  if (options.mrDescriptionAppendFile) {
+    try {
+      append = [append, fs.readFileSync(options.mrDescriptionAppendFile, 'utf8')].filter(Boolean).join('\n\n');
+    } catch (error) {
+      throw new ConfigError(`--mr-description-append-file: cannot read ${options.mrDescriptionAppendFile}: ${error.message}`);
+    }
+  }
+  return { titlePrefix: options.mrTitlePrefix ? String(options.mrTitlePrefix).trim() : '', descriptionAppend: append.trim() };
+}
+
+function applyTitlePrefix(title, prefix) {
+  if (!prefix || title.startsWith(prefix)) return title;
+  return `${prefix}${title}`;
+}
+
+async function createMR(config, { sourceBranch, targetBranch, taskId, description, taskBranch = '', commits = [], reviewers = [], members = null, dependencies = [], aiResolved = [], snapshot = null, ownership = null, titlePrefix = '', descriptionAppend = '' }) {
   const language = normalizeLanguage(config.release && config.release.mrLanguage);
   let title = buildFallbackTitle(config, taskId, description);
   let mrDescription = buildFallbackDescription(taskId, description, commits, { language, taskBranch, releaseBranch: sourceBranch, targetBranch });
@@ -82,12 +101,15 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
 
   // Conflicts settled automatically: a person must review them before this can merge, so the MR is a Draft, labelled, and says
   // what was decided file by file. It never names who or what decided.
+  title = applyTitlePrefix(title, titlePrefix);
   const aiTouched = touchedByAi(aiResolved);
   if (aiTouched) {
     title = `Draft: ${title.replace(/^\s*(draft:|\[draft\])\s*/i, '')}`;
   }
   mrDescription += aiResolved.length > 0 ? `\n\n${buildAiReportSection(aiResolved, '###', language)}` : '';
   mrDescription += hasDecided(aiResolved) ? `\n\n${buildAiDecidedSection(aiResolved, '###', language)}` : '';
+
+  if (descriptionAppend) mrDescription = `${mrDescription.replace(/\s+$/, '')}\n\n${descriptionAppend}\n`;
 
   try {
     const result = await gitlab.createMergeRequest(config, {
@@ -112,6 +134,8 @@ async function createMR(config, { sourceBranch, targetBranch, taskId, descriptio
 
 module.exports = {
   createMR,
+  buildMrExtras,
+  applyTitlePrefix,
   buildDependenciesSection,
   buildSnapshotSection,
   buildOwnershipSection,

@@ -48,6 +48,10 @@ for (let i = 0; i < harness.rest.length; i++) {
   else if (arg === '--no-keep-on-conflict') options.keepOnConflict = false;
   else if (arg === '--no-closure') options.closure = false;
   else if (arg === '--no-extra-checks') options.extraChecks = false;
+  else if (arg === '--mr-squash') options.mrSquash = true;
+  else if (arg === '--no-mr-squash') options.mrSquash = false;
+  else if (arg === '--mr-remove-source-branch') options.mrRemoveSourceBranch = true;
+  else if (arg === '--no-mr-remove-source-branch') options.mrRemoveSourceBranch = false;
   else if (arg === '--ai-resolve') options.aiResolve = true;
   else if (arg === '--no-ai-resolve') options.aiResolve = false;
   else if (arg === '--with-dependencies') options.withDependencies = true;

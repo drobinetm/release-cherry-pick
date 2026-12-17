@@ -30,6 +30,9 @@ Everything in this document is also enforced by the code and the schemas in `sch
 | `--ai-decide` / `--no-ai-decide` | What to do when the agent answers `needs_human` for a file: let it decide anyway (decisive mode) or leave the file pending. Without either, the prompt `aiDecisionAll` is asked. |
 | `--accept-ai-decisions` | With `--ai-decide`: keep the decisions without the final confirmation (`acceptAiDecisions`). |
 | `--keep-on-conflict` / `--no-keep-on-conflict` | Keep or delete the local release branch when some files stay pending (prompt `keepOnConflict`). |
+| `--mr-squash` / `--no-mr-squash`, `--mr-remove-source-branch` / `--no-mr-remove-source-branch` | Override `release.mrSquash` / `release.mrRemoveSourceBranch` (both on by default) for this run: the MR's "Squash commits" and "Delete source branch" boxes. |
+| `--mr-title-prefix <text>` | Put `<text>` in front of the MR title: `--mr-title-prefix "[PRO-79]"` gives `[PRO-79][PB-T1492] title` (a Draft keeps `Draft: ` first; not added twice). |
+| `--mr-description-append <text>`, `--mr-description-append-file <path>` | Add the text (or the file's content) at the end of the MR description, e.g. the associated tasks. |
 | `--no-extra-checks` | Skip the pre-push extra checks (`release.builtinChecks`, `release.checks`; see `safety-checks.md`) for this run. |
 | `--dry-run` | Everything locally, nothing pushed (also implied by not passing `--push` in host mode). |
 

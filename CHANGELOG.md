@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- MR options for one run: `--mr-squash` / `--no-mr-squash` and `--mr-remove-source-branch` / `--no-mr-remove-source-branch` (override `release.mrSquash` and `release.mrRemoveSourceBranch`), `--mr-title-prefix <text>` (`[PRO-79]` gives `[PRO-79][PB-T1492] title`; a Draft keeps `Draft: ` first) and `--mr-description-append <text>` / `--mr-description-append-file <path>` (text at the end of the MR description, e.g. the associated tasks).
+
 ## [1.11.0] - 2026-12-17
 
 ### Added
