@@ -58,7 +58,7 @@ async function verifyFindings({ gate, taskId, step, findings, budget = null, max
   logger.info(`Asking the AI to verify ${numbered.length} ${step} finding(s) of ${taskId}...`);
   let text;
   try {
-    text = await gate.complete(prompt, { kind: 'verify', taskId, file: numbered[0].file, input: { findings: numbered.map(item => ({ id: item.id, kind: item.kind, file: item.file, detail: item.detail, excerpt: item.excerpt })) } });
+    text = await gate.complete(prompt, { kind: 'verify', taskId, file: numbered[0].file, input: { step, findings: numbered.map(item => ({ id: item.id, kind: item.kind, ...(item.check ? { check: item.check } : {}), file: item.file, detail: item.detail, excerpt: item.excerpt })) } });
   } catch (error) {
     // The invoking agent did not answer in time: the whole run stops and can be resumed, it is not a verdict
     if (error && error.code === 'HOST_TIMEOUT') throw error;

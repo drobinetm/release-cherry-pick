@@ -91,7 +91,7 @@ function structuredInput(input) {
     commitsAlreadyOnBase: values.commitsAlreadyOnBase || '', investigation: values.investigation || '', arbiter: values.arbiter || '',
     orphanHunks: (input && input.checks && input.checks.orphan) || { total: 0, orphans: [] },
     // Only for a request of kind verify
-    ...(input && Array.isArray(input.findings) ? { findings: input.findings } : {})
+    ...(input && Array.isArray(input.findings) ? { findings: input.findings, step: input.step || '' } : {})
   };
 }
 

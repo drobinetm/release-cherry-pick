@@ -19,6 +19,7 @@ test('a false positive is dismissed with its reason, a real finding stays', asyn
   assert.deepEqual(result.dismissed.map(item => [item.finding.file, item.reason]), [['a.blade.php', 'it is inside a Blade comment']]);
   assert.equal(gate.last.meta.kind, 'verify');
   assert.deepEqual(gate.last.meta.input.findings.map(f => f.id), [1, 2]);
+  assert.equal(typeof gate.last.meta.input.step, 'string', 'the request says which check flagged the findings');
   assert.equal(gate.last.meta.input.findings[0].content, undefined, 'the whole file is not sent, only the excerpt');
   assert.match(gate.last.meta.input.findings[0].excerpt, /2: \{\{-- the front uses <x-transactions\.\*> --\}\}/);
 });
