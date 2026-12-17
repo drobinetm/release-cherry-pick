@@ -6,6 +6,14 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- Dependency verdict at plan time: a task whose code references what only unreleased work adds is `blocked-dependency` in `release --plan` (also with the strategy `commits`, where it used to be `ready` with `prerequisites: null`). `prerequisites.dependencies[]` says per branch whether it is on staging, whether it is merged in develop only, and its GitLab merge request (none, opened, merged, closed; unknown without a token); `prerequisites.proposal` gives the order: the dependency first as its own release, then the task stacked on it with `--base`. The real run with `--strategy commits` asks `prerequisites@TASK` (default stop) before creating any branch.
+
+### Fixed
+
+- A task that failed halfway no longer leaves staged files on staging that make the next task fail ("Your index contains uncommitted changes"): the tracked changes are dropped before each task and after an error.
+
 ## [1.10.0] - 2026-12-17
 
 ### Added

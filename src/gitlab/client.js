@@ -321,6 +321,18 @@ async function findMergeRequestsForTask(config, taskId) {
   }
 }
 
+// Merge requests (any state) whose SOURCE branch is exactly `branch`: [{ iid, state, url, sourceBranch, targetBranch }]
+async function findMergeRequestsBySourceBranch(config, branch) {
+  try {
+    const projectId = await getProjectPathId(config);
+    const batch = await apiRequest(config, `/projects/${projectId}/merge_requests?state=all&source_branch=${encodeURIComponent(branch)}&per_page=50`);
+    return (Array.isArray(batch) ? batch : []).filter(mr => mr.source_branch === branch)
+      .map(mr => ({ iid: mr.iid, title: mr.title, state: mr.state, url: mr.web_url, sourceBranch: mr.source_branch, targetBranch: mr.target_branch }));
+  } catch (error) {
+    throw new GitLabError(`Failed to look for merge requests of ${branch}: ${error.message}`);
+  }
+}
+
 async function createMergeRequest(
   config,
   { sourceBranch, targetBranch, title, description, reviewers = [], assignees = [], labels = [], squash = true, removeSourceBranch = true, members = null }
@@ -396,6 +408,7 @@ module.exports = {
   getProjectMembers,
   getProjectLabels,
   findMergeRequestsForTask,
+  findMergeRequestsBySourceBranch,
   matchesTask,
   createMergeRequest,
   getApiBase,

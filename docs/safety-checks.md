@@ -37,6 +37,10 @@ After the checks above and still before the push, `release.builtinChecks` and `r
 
 A check that cannot run (git failure, unreadable file) never stops a release.
 
+## Stacked on unreleased work (dependency verdict)
+
+What the task's code references and only unreleased work adds (a class, interface, view or migration) is a dependency, with the strategy `files` and with `commits`. `release --plan` reports the task as `blocked-dependency`, never `ready`, with, per branch that carries it: whether it is on staging, whether it is merged only in develop (merged in develop is not released), and its GitLab merge request (none, opened, merged, closed; unknown without a token) — and the order to release things: the dependency first as its own release (or its open MR / existing release branch), then the task with `--base`. The real run asks the same question (`prerequisites@TASK`, default stop) before any branch is created. Between tasks the tool drops the tracked changes a failed task left staged, so the next task does not fail on a dirty index. References no unreleased commit adds (third-party classes) are not dependencies.
+
 ## Is somebody already releasing the task?
 
 Before creating anything for a task the tool looks on `origin` for release branches that carry its ID — `release/*<TASK-ID>*`, any suffix, case-insensitive, the ID not being part of a longer one (your configured release prefix is used) — and, when a GitLab token is available, for **open or merged MRs** whose source branch or title names it. If it finds any it stops and asks: *stop* (default; the task is reported as `SKIPPED — Already being released: …` and nothing is created), *use `origin/<branch>` as the base* (your release is stacked on it, like a dependency; not offered for a branch with the very name this run would create) or *continue anyway*. `--ignore-existing` continues without asking. If the MR list can't be read the branches are still checked.

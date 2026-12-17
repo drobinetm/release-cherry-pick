@@ -11,7 +11,7 @@ const { parseBranchListFile, parseCommitSpecs, parseBranchEntries, isCommitHash,
 const { selectBranchesInteractively, getBranchCatalog, countCommitsBetween, resolveBranchNameForTaskId } = require('../git/branch-selector');
 const { branchInfoFromName, proposeTaskIds } = require('./branch-task-id');
 const { releaseBranchFor, createReleaseBranch, discardReleaseBranch, pushBranch, assertStagingBranchExists } = require('../git/release-branch');
-const { captureStartingPoint, restoreStartingPoint, runInterruptible } = require('../git/repo-state');
+const { captureStartingPoint, restoreStartingPoint, runInterruptible, discardTrackedChanges } = require('../git/repo-state');
 const { cherryPickCommits, getCommitsToCherryPick, getBranchCommits, findLooseTaskCommits, orderCommitsByHistory, resolveExtraCommits } = require('../git/cherry-pick');
 const gitlab = require('../gitlab/client');
 const { configureGitCredentials } = require('../git/git-auth');
@@ -405,6 +405,11 @@ async function runRelease(options = {}) {
     const processTask = async (branchInfo, { chain = [], depth = 0, baseOwner = null, extraCommits = [] } = {}) => {
       const { taskId } = branchInfo;
       answers.setTask(taskId);
+      // A task that failed halfway must not leave staged files behind for this one (the run began on a clean tree)
+      if (!planMode) {
+        const leftovers = await discardTrackedChanges();
+        if (leftovers.length > 0) logger.warn(`Dropped ${leftovers.length} uncommitted file(s) left by the previous task before starting ${taskId}`);
+      }
       // A branch released as a whole (it had no task ID) takes every commit it has, no tag filter: so no
       // file ownership and no closure, which both work from the task's tagged commits
       const strategy = branchInfo.wholeBranch ? 'commits' : defaultStrategy;
@@ -493,8 +498,27 @@ async function runRelease(options = {}) {
         if (signal.interrupted) return outcome('INTERRUPTED');
         // --plan stops here: everything it needs is known and nothing was created
         if (planMode) {
-          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base }));
+          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base, lookupMrs: gitlab.getToken(config) ? (branch) => gitlab.findMergeRequestsBySourceBranch(config, branch) : null }));
           return outcome('PLANNED');
+        }
+
+        // Strategy commits: what the selected commits reference that only unreleased work adds stops the task here, before any
+        // branch exists (the files strategy asks the same question after computing the ownership)
+        if (commits && closure && (closure.unresolved || []).length > 0 && dependencyMode !== 'yes') {
+          const needs = await filterNeedsNotOnBase({ git, base, needs: closure.unresolved.map(item => ({ kind: item.kind, name: item.name, file: item.file, expected: item.expected })) });
+          const probe = await analyzePrerequisites({ git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId, needs, releasePrefix: config.git.branchPrefix.release || 'release/' });
+          if (probe && probe.needs.some(item => item.introducedBy)) {
+            const prerequisite = await resolvePrerequisites({
+              ownership: { needs }, git, sourceRef: branchInfo.sourceRef || `origin/${branchInfo.branchName}`, stagingBranch, taskId,
+              mode: dependencyMode, isKnownTask, releasePrefix: config.git.branchPrefix.release || 'release/', releaseStatus
+            });
+            if (prerequisite.kind === 'stop') {
+              const first = (prerequisite.analysis.closest && prerequisite.analysis.branches.find(item => item.branch === prerequisite.analysis.closest[0])) || prerequisite.analysis.branches[0];
+              const target = prerequisite.analysis.releases[0] || (first && first.branch);
+              releaseStatus.markBlocked(taskId, expectedBranch, target ? [{ taskId: (first && first.taskId) || target, branch: target }] : [], prerequisite.reason);
+              return outcome('BLOCKED', expectedBranch);
+            }
+          }
         }
 
         // Missing prerequisites found while resolving conflicts are searched in the source history
@@ -1253,6 +1277,7 @@ async function runRelease(options = {}) {
         if (answers.isRunStopper(error)) throw error;
         logger.error(`Failed to process ${taskId}: ${error.message}`);
         releaseStatus.markNoProcede(taskId, createdBranch || expectedBranch, [error.message]);
+        await discardTrackedChanges();
         // Errors before the push leave an unpushed branch behind (push failures are handled above
         // and keep the branch as PROCEDE), so it's safe to discard
         if (unfinishedBranch) {

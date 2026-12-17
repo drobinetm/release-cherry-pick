@@ -6,6 +6,7 @@ const { merge3 } = require('../git/snapshot');
 const { computeOwnership } = require('../git/ownership');
 const { analyzePrerequisites, describePrerequisites } = require('../git/prerequisites');
 const { filterNeedsNotOnBase } = require('../git/base-needs');
+const { enrichPrerequisites } = require('../git/dependency-state');
 const { PLAN_SCHEMA_ID } = require('../ai/host-schemas');
 
 // --plan: everything that can be known WITHOUT creating anything (no branch, no commit, no file written): the commits chosen, the
@@ -77,9 +78,23 @@ function summarizeOwnership(ownership) {
   };
 }
 
+// Code the task references that only other, unreleased work adds: the dependency verdict (is it on staging, does it have an MR) and
+// the order to release things. A task with such a prerequisite is "blocked-dependency", never "ready". Needs nothing provides at all
+// (third-party classes, for instance) are not a dependency: only what an unreleased commit of the source history adds counts.
+async function attachPrerequisites(plan, { git, sourceRef, stagingBranch, taskId, needs, config, lookupMrs, requireIntroducer = false }) {
+  const analysis = await analyzePrerequisites({ git, sourceRef, stagingBranch, taskId, needs, releasePrefix: (config && config.git && config.git.branchPrefix && config.git.branchPrefix.release) || 'release/' });
+  if (!analysis) return;
+  if (requireIntroducer && !analysis.needs.some(item => item.introducedBy)) return;
+  const enriched = await enrichPrerequisites({ git, analysis, taskId, stagingBranch, developBranch: (config && config.release && config.release.arbiterBranch) || 'develop', lookupMrs });
+  plan.prerequisites = { ...enriched, summary: [describePrerequisites(analysis, taskId), enriched.proposal.summary].filter(Boolean).join('\n') };
+  plan.status = 'blocked-dependency';
+  plan.reason = enriched.proposal.summary;
+}
+
 // One task of the plan. `commits`: the chosen commits ([{ hash, message|subject }]); `closure`: by-commits closure or null
 // `base`: the release branch this one is stacked on (--base), or null: what it carries is not missing
-async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base = null }) {
+// `lookupMrs(branch)`: the merge requests of a source branch (see gitlab/client.js), or null when there is no way to ask.
+async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base = null, lookupMrs = null }) {
   const taskId = branchInfo.taskId;
   const sourceRef = branchInfo.sourceRef || `origin/${branchInfo.branchName}`;
   const plan = {
@@ -106,12 +121,14 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
     const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: commits.map(commit => ({ hash: commit.hash, message: commit.message || commit.subject })) });
     plan.ownership = summarizeOwnership(ownership);
     ownership.needs = await filterNeedsNotOnBase({ git, base, needs: ownership.needs });
-    const prerequisites = await analyzePrerequisites({ git, sourceRef, stagingBranch, taskId, needs: ownership.needs, releasePrefix: (config && config.git && config.git.branchPrefix && config.git.branchPrefix.release) || 'release/' });
-    plan.prerequisites = prerequisites ? { ...prerequisites, summary: describePrerequisites(prerequisites, taskId) } : null;
+    await attachPrerequisites(plan, { git, sourceRef, stagingBranch, taskId, needs: ownership.needs, config, lookupMrs });
     plan.expectedConflicts = await predictConflicts({ git, cwd, sourceRef, stagingBranch, ownership });
   } else if (closure) {
     const counts = {};
     for (const entry of closure.entries || []) counts[entry.reason] = (counts[entry.reason] || 0) + 1;
+    // what the selected files reference and nothing on the base, in the selection or in the range provides
+    const needs = filterNeedsNotOnBase({ git, base, needs: (closure.unresolved || []).map(item => ({ kind: item.kind, name: item.name, file: item.file, expected: item.expected })) });
+    await attachPrerequisites(plan, { git, sourceRef, stagingBranch, taskId, needs: await needs, config, lookupMrs, requireIntroducer: true });
     plan.closure = { selected: (closure.entries || []).length, byReason: counts, alreadyOnBase: (closure.alreadyOnBase || []).length, hubs: (closure.hubs || []).slice(0, 10).map(hub => ({ file: hub.file, commits: hub.commits })) };
   }
   if (config && config.release && Array.isArray(config.release.verifyCommands) && config.release.verifyCommands.length > 0) plan.checks.verifyCommands = config.release.verifyCommands;
@@ -122,7 +139,7 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
 function plannedQuestions(tasks, { strategy, hostOrAi }) {
   const questions = [];
   for (const task of tasks) {
-    if (task.status !== 'ready') continue;
+    if (task.status !== 'ready' && task.status !== 'blocked-dependency') continue;
     if (task.prerequisites) questions.push({ name: 'prerequisites', task: task.task, type: 'list', message: `${task.task} needs code that only other work adds: stop and release the prerequisite first, take the providing files along, or continue incomplete`, default: 'stop', choices: ['stop', 'include', 'ignore'].map(value => ({ value, label: value })), key: `prerequisites@${task.task}` });
     if (strategy === 'files' && task.ownership) questions.push({ name: 'acceptOwnership', task: task.task, type: 'confirm', message: `Release these ${task.ownership.owned.total} owned and ${task.ownership.shared.total} shared file(s) of ${task.task}?`, default: true, choices: [], key: `acceptOwnership@${task.task}` });
     if (task.expectedConflicts.length > 0 && hostOrAi) {
@@ -159,6 +176,11 @@ function formatPlan(plan) {
     if (task.prerequisites) {
       lines.push('  PREREQUISITES MISSING:');
       for (const line of task.prerequisites.summary.split('\n')) lines.push(`    ${line}`);
+      for (const item of task.prerequisites.dependencies || []) {
+        const mr = item.mr ? `MR !${item.mr.iid} ${item.mr.state}${item.mr.targetBranch ? ` -> ${item.mr.targetBranch}` : ''}` : (item.mrChecked ? 'no MR' : 'MR unknown');
+        lines.push(`    ${item.branch}: ${item.inStaging ? 'on staging' : 'NOT on staging'}${item.mergedInDevelopOnly ? ' (merged in develop only)' : ''}, ${mr}`);
+      }
+      for (const step of (task.prerequisites.proposal && task.prerequisites.proposal.steps) || []) lines.push(`    ${step.order}. ${step.action}`);
     }
     if (task.closure) lines.push(`  closure: ${task.closure.selected} commit(s) ${JSON.stringify(task.closure.byReason)}`);
     if (task.expectedConflicts.length > 0) {

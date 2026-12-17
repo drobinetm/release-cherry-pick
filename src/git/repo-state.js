@@ -146,7 +146,24 @@ async function runInterruptible(work, cleanup) {
   }
 }
 
+// The run starts on a clean tree (captureStartingPoint), so tracked changes found between tasks are leftovers of a task that
+// failed halfway: drop them, so the next task does not fail on "Your index contains uncommitted changes". Returns the files dropped.
+async function discardTrackedChanges() {
+  try {
+    if (await isCherryPickInProgress()) await git.raw(['cherry-pick', '--abort']).catch(() => {});
+    const status = await git.status();
+    const changed = status.files.filter(file => file.index !== '?' && file.working_dir !== '?');
+    if (changed.length === 0) return [];
+    await git.raw(['reset', '--hard', 'HEAD']);
+    return changed.map(file => file.path);
+  } catch (error) {
+    logger.warn(`Could not clean the leftovers of the previous task: ${error.message}`);
+    return [];
+  }
+}
+
 module.exports = {
+  discardTrackedChanges,
   captureStartingPoint,
   restoreStartingPoint,
   runInterruptible
