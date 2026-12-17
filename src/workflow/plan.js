@@ -5,6 +5,7 @@ const { applyHunk } = require('../git/hunks');
 const { merge3 } = require('../git/snapshot');
 const { computeOwnership } = require('../git/ownership');
 const { analyzePrerequisites, describePrerequisites } = require('../git/prerequisites');
+const { filterNeedsNotOnBase } = require('../git/base-needs');
 const { PLAN_SCHEMA_ID } = require('../ai/host-schemas');
 
 // --plan: everything that can be known WITHOUT creating anything (no branch, no commit, no file written): the commits chosen, the
@@ -77,7 +78,8 @@ function summarizeOwnership(ownership) {
 }
 
 // One task of the plan. `commits`: the chosen commits ([{ hash, message|subject }]); `closure`: by-commits closure or null
-async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config }) {
+// `base`: the release branch this one is stacked on (--base), or null: what it carries is not missing
+async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base = null }) {
   const taskId = branchInfo.taskId;
   const sourceRef = branchInfo.sourceRef || `origin/${branchInfo.branchName}`;
   const plan = {
@@ -85,7 +87,7 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
     sourceBranch: branchInfo.branchName,
     sourceRef,
     releaseBranch: expectedBranch,
-    baseBranch: `origin/${stagingBranch}`,
+    baseBranch: `origin/${base || stagingBranch}`,
     status: 'ready',
     existingRelease: existing && existing.action !== 'none' ? { action: existing.action, reason: existing.reason || null, base: existing.base || null } : null,
     commits: (commits || []).map(commit => ({ hash: commit.hash, subject: commit.message || commit.subject || '' })),
@@ -103,6 +105,7 @@ async function buildTaskPlan({ git, cwd, branchInfo, commits, closure, strategy,
   if (strategy === 'files') {
     const ownership = await computeOwnership({ git, sourceRef, stagingBranch, taskId, seeds: commits.map(commit => ({ hash: commit.hash, message: commit.message || commit.subject })) });
     plan.ownership = summarizeOwnership(ownership);
+    ownership.needs = await filterNeedsNotOnBase({ git, base, needs: ownership.needs });
     const prerequisites = await analyzePrerequisites({ git, sourceRef, stagingBranch, taskId, needs: ownership.needs, releasePrefix: (config && config.git && config.git.branchPrefix && config.git.branchPrefix.release) || 'release/' });
     plan.prerequisites = prerequisites ? { ...prerequisites, summary: describePrerequisites(prerequisites, taskId) } : null;
     plan.expectedConflicts = await predictConflicts({ git, cwd, sourceRef, stagingBranch, ownership });

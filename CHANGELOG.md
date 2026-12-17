@@ -6,6 +6,10 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--base` (or a release of the run it is stacked on), the file-ownership strategy no longer computes the task's prerequisites only against staging: what the base already carries is not missing. Before, a task whose hunks reference components that the base release has was stacked on another release by itself, ignoring `--base`, and the plan listed those components as prerequisites and showed `origin/staging` as its base.
+
 ## [1.9.0] - 2026-12-13
 
 ### Added

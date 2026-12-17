@@ -32,6 +32,7 @@ const { createToolbox } = require('../ai/tools');
 const { applySnapshot } = require('../git/snapshot');
 const { resolveArbiterBranch } = require('../git/arbiter-input');
 const { verifyFindings } = require('./verify-findings');
+const { filterNeedsNotOnBase } = require('../git/base-needs');
 const { applyOwnership, buildOwnershipReport } = require('../git/ownership-apply');
 const { planOwnership } = require('./ownership-flow');
 const { resolvePrerequisites } = require('./prerequisites-flow');
@@ -476,7 +477,7 @@ async function runRelease(options = {}) {
         if (signal.interrupted) return outcome('INTERRUPTED');
         // --plan stops here: everything it needs is known and nothing was created
         if (planMode) {
-          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config }));
+          plans.push(await buildTaskPlan({ git, cwd: process.cwd(), branchInfo, commits, closure, strategy, stagingBranch, existing, expectedBranch, config, base }));
           return outcome('PLANNED');
         }
 
@@ -656,6 +657,10 @@ async function runRelease(options = {}) {
               mode: ownershipAsked ? 'yes' : closureMode, ask: true, includeFiles
             });
             ownershipAsked = true;
+            // Stacked on a base (--base, or a release of this run): what it already carries is not missing
+            if (base && ownershipPlan.ownership && ownershipPlan.ownership.needs) {
+              ownershipPlan.ownership.needs = await filterNeedsNotOnBase({ git, base, needs: ownershipPlan.ownership.needs });
+            }
             if (!ownershipPlan.accepted) {
               releaseStatus.markNoProcede(taskId, expectedBranch, ['The file list was declined']);
               return outcome('NO PROCEDE', expectedBranch);
