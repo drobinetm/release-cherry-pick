@@ -18,6 +18,7 @@ const { configureGitCredentials } = require('../git/git-auth');
 const { selectReviewer } = require('../gitlab/reviewer-selector');
 const { createMR, buildMrExtras } = require('../gitlab/mr-creator');
 const { runBaseChecks } = require('../git/base-checks');
+const mergeOrder = require('../report/merge-order');
 const { parseTaskSpecs, contextForTask, setCommitContext, getCommitContext, detectCommitHooks } = require('../git/commit-context');
 const ReleaseStatus = require('../git/release-status');
 const { generateMarkdownSummary } = require('../report/summary');
@@ -394,10 +395,37 @@ async function runRelease(options = {}) {
   // Cleanup (return to the starting branch, delete empty release branches) runs when the loop
   // ends, if it throws, and on Ctrl+C
   // The same event as the end-of-run summary; also sent when a stopper (no answer, no agent) ends the run after some tasks finished
+  let mergeOrderReport = null;
+  const language = (config.release && config.release.mrLanguage) === 'es' ? 'es' : 'en';
+  const buildMergeOrderReport = async () => {
+    if (planMode) return null;
+    const results = releaseStatus.getSummary().results;
+    if (!results.some(result => result.mrLink)) return null;
+    try {
+      const lookup = !noRemote && gitlab.getToken(config)
+        ? { getMr: (iid) => gitlab.getMergeRequest(config, iid), findBySource: (branch) => gitlab.findMergeRequestsBySourceBranch(config, branch) }
+        : null;
+      const collected = await mergeOrder.collectMergeRequests({ results, lookup, stagingBranch: config.git.stagingBranch });
+      if (collected.nodes.length === 0) return null;
+      const order = mergeOrder.buildMergeOrder({ nodes: collected.nodes, stagingBranch: config.git.stagingBranch, verified: collected.verified });
+      const markdown = mergeOrder.render(order, language);
+      let file = null;
+      const target = options.mergeOrderFile || (options.file ? path.join(path.dirname(path.resolve(options.file)), `${path.basename(options.file, path.extname(options.file))}-resultado.md`) : null);
+      if (target) {
+        fs.writeFileSync(path.resolve(target), markdown, 'utf8');
+        file = path.resolve(target);
+      }
+      return { verified: collected.verified, markdown, file, chains: order.chains.length, independents: order.independents.length };
+    } catch (error) {
+      logger.warn(`Could not build the merge order: ${error.message}`);
+      return null;
+    }
+  };
   const summaryEvent = () => {
     const summary = releaseStatus.getSummary();
     return {
       event: 'summary',
+      ...(mergeOrderReport ? { mergeOrder: mergeOrderReport } : {}),
       counts: { total: summary.total, procede: summary.procede, noProcede: summary.noProcede, conflict: summary.conflict, skipped: summary.skipped, blocked: summary.blocked, aiResolved: summary.aiResolved },
       results: summary.results.map(result => ({ task: result.taskId, branch: result.branch, status: result.status, mrLink: result.mrLink, reason: result.reason, conflicts: result.conflicts, questions: result.questions, needsHuman: result.needsHuman, partial: result.partial, notes: result.notes, review: result.review }))
     };
@@ -1364,8 +1392,16 @@ async function runRelease(options = {}) {
     return plan;
   }
 
+  // The order in which the run's MRs have to be merged, from what GitLab says (never from memory); written next to the task file
+  mergeOrderReport = await buildMergeOrderReport();
+
   // Display summary
   releaseStatus.displaySummary();
+  if (mergeOrderReport) {
+    logger.header(language === 'es' ? 'Orden de merge' : 'Merge order');
+    logger.log(mergeOrderReport.markdown);
+    if (mergeOrderReport.file) logger.success(`Saved ${mergeOrderReport.file}`);
+  }
   events.emit(summaryEvent());
 
   // Optional final recap: just the release branches this run actually created and kept (PROCEDE),

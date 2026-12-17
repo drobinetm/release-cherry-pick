@@ -12,6 +12,7 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 - `release.baseChecks`: commands that `--plan` runs once on the clean base; one that already fails there is reported (`baseChecks` in the plan) before any commit fails because of it.
 - The plan shows, per task, the order of the tagged commits of the source branch (`timeline`) and warns (`warnings`) when it carries another task's commits before its own (it cannot go out without that task) or after.
 - `release.directoryRenames` (default `false`).
+- The order in which to merge the run's MRs, at the end of the summary and in the `summary` event (`mergeOrder`): chains, numbered steps, independents last, Draft and retarget notes, built from GitLab and not from memory (it says when it is not verified). `--merge-order-file <path>`, or `<file>-resultado.md` next to `-f <file>`, writes it.
 
 ### Fixed
 

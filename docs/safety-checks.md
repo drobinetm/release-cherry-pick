@@ -50,6 +50,10 @@ What the task's code references and only unreleased work adds (a class, interfac
 - **Entangled branches.** The plan shows the order of the tagged commits of the source branch and warns when another task's commits sit before the task's own (it cannot go out without that task) or after.
 - **Local tests with another checkout's vendor** break on an optimized classmap that points at the package's paths: put the rebuild first in `release.verifyCommands` (e.g. `composer dump-autoload`).
 
+## Merge order of the MRs
+
+At the end of a run that opened MRs, the summary lists the order in which to merge them (in `release.mrLanguage`): one chain per dependency tree, numbered steps, the MRs that hang from the same base in one step ("in any order among themselves"), the independent ones last, ✅ for an MR to staging (or already merged) and ⭕ for a stacked one, Draft marked, and a note to retarget to staging when a base enters. It is built from GitLab (the state, Draft and target of each MR, and the MRs found by the source branch they point at, even from an earlier run or without a task), not from what the run remembers; without a token or an answer it says it is not verified. `--merge-order-file <path>`, or `<file>-resultado.md` next to `-f <file>`, writes it.
+
 ## Is somebody already releasing the task?
 
 Before creating anything for a task the tool looks on `origin` for release branches that carry its ID — `release/*<TASK-ID>*`, any suffix, case-insensitive, the ID not being part of a longer one (your configured release prefix is used) — and, when a GitLab token is available, for **open or merged MRs** whose source branch or title names it. If it finds any it stops and asks: *stop* (default; the task is reported as `SKIPPED — Already being released: …` and nothing is created), *use `origin/<branch>` as the base* (your release is stacked on it, like a dependency; not offered for a branch with the very name this run would create) or *continue anyway*. `--ignore-existing` continues without asking. If the MR list can't be read the branches are still checked.

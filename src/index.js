@@ -59,6 +59,7 @@ program
   .option('--host-wait <seconds>', 'Host mode: how long to wait for each answer before stopping with exit code 75 (default 900)')
   .option('--host-agent <name>', 'Host mode: the name of the invoking agent, shown in the MR and the summary')
   .option('--push', 'Host mode: allow pushing the release branch and opening the MR (nothing is pushed without it)')
+  .option('--merge-order-file <path>', 'Where to write the merge order of the MRs of the run (chains, numbered steps, independent ones; checked against GitLab). With -f <file> it defaults to <file>-resultado.md next to it; it is always shown in the summary')
   .option('--commit-trailer <spec>', 'Add a trailer line to the commits the tool makes: "No-tests=<reason>" (every task) or "PB-T1492:No-tests=<reason>" (that task). Repeatable. For a commit-msg hook that demands one (a "No-tests:" rule); the plan warns when the repository has such a hook', (value, previous) => [...(previous || []), value])
   .option('--commit-env <spec>', 'Set an environment variable for the git commits (and so for their hooks) of a task: "NAME=value" or "PB-T1492:NAME=value". Repeatable. Always shown in the plan, the log and the summary, never applied silently; use it only for what the team authorized (e.g. a skip variable of a hook that fails on the base)', (value, previous) => [...(previous || []), value])
   .option('--mr-squash', 'Tick "Squash commits" on the MR (release.mrSquash, on by default) for this run')

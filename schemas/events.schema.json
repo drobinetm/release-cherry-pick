@@ -205,6 +205,10 @@
         },
         "counts": {
           "type": "object"
+        },
+        "mergeOrder": {
+          "type": "object",
+          "description": "Order in which the MRs of the run have to be merged: { verified (checked against GitLab), markdown, file (where it was written, or null), chains, independents }."
         }
       },
       "required": [

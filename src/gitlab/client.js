@@ -327,7 +327,7 @@ async function findMergeRequestsBySourceBranch(config, branch) {
     const projectId = await getProjectPathId(config);
     const batch = await apiRequest(config, `/projects/${projectId}/merge_requests?state=all&source_branch=${encodeURIComponent(branch)}&per_page=50`);
     return (Array.isArray(batch) ? batch : []).filter(mr => mr.source_branch === branch)
-      .map(mr => ({ iid: mr.iid, title: mr.title, state: mr.state, url: mr.web_url, sourceBranch: mr.source_branch, targetBranch: mr.target_branch }));
+      .map(mr => ({ iid: mr.iid, title: mr.title, state: mr.state, draft: Boolean(mr.draft || mr.work_in_progress), url: mr.web_url, sourceBranch: mr.source_branch, targetBranch: mr.target_branch }));
   } catch (error) {
     throw new GitLabError(`Failed to look for merge requests of ${branch}: ${error.message}`);
   }
@@ -384,6 +384,13 @@ async function createMergeRequest(
   }
 }
 
+// One MR as the merge order needs it: { iid, state, draft, sourceBranch, targetBranch, url }
+async function getMergeRequest(config, iid) {
+  const projectId = await getProjectPathId(config);
+  const mr = await apiRequest(config, `/projects/${projectId}/merge_requests/${iid}`);
+  return { iid: mr.iid, state: mr.state, draft: Boolean(mr.draft || mr.work_in_progress), sourceBranch: mr.source_branch, targetBranch: mr.target_branch, url: mr.web_url, title: mr.title };
+}
+
 // Whether GitLab says the MR conflicts with its target. GitLab computes it in the background right after the MR is created
 // ("checking"/"unchecked"), so it is polled a few times. Returns { state: 'conflict' | 'mergeable' | 'unknown', detail }:
 // only has_conflicts or detailed_merge_status "conflict" count (cannot_be_merged alone can have other causes).
@@ -409,6 +416,7 @@ module.exports = {
   getProjectLabels,
   findMergeRequestsForTask,
   findMergeRequestsBySourceBranch,
+  getMergeRequest,
   matchesTask,
   createMergeRequest,
   getApiBase,
