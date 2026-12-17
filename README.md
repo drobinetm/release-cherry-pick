@@ -122,7 +122,7 @@ A branch can carry work of other tasks, so the tool does not copy the whole bran
 | Resolve cherry-pick conflicts | `--ai-resolve`: it sends the conflicted source code, so it asks for your consent first |
 | Let your coding agent (Claude Code, OpenCode, Codex…) be the AI | `--ai-mode host`: no provider key and no consent screen |
 
-See [docs/ai-conflicts.md](docs/ai-conflicts.md) and [docs/host-mode.md](docs/host-mode.md). To install the skill that lets an agent drive the tool: [docs/agent-skill.md](docs/agent-skill.md).
+See [docs/ai-conflicts.md](docs/ai-conflicts.md) and [docs/host-mode.md](docs/host-mode.md). To let an agent drive the tool, install its skill from [skills.sh](https://www.skills.sh/drobinetm/agent-toolkit/release-cherry-pick) (`npx skills add drobinetm/agent-toolkit --skill release-cherry-pick`); details in [docs/agent-skill.md](docs/agent-skill.md).
 
 ## Configuration and secrets
 
