@@ -6,6 +6,8 @@ Add every change under **Unreleased** as you make it. `npm version` (see [RELEAS
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-17
+
 ### Added
 
 - `--commit-trailer "[TASK:]Key=value"` (e.g. `No-tests=<reason>`) adds a trailer line to the commits the tool makes, and `--commit-env "[TASK:]NAME=value"` sets an environment variable for those commits and their hooks, per task. Both are shown in the plan, the log and the summary, never applied silently. The plan warns when `.husky` has a `No-tests` rule and no trailer was given.
